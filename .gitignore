@@ -1,0 +1,14 @@
+.vs/
+x64/Debug/
+x64/Release/
+project4/x64/Debug/
+project4/x64/Release/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.tlog
+*.recipe
+*.idb
+*.log
+game.txt
