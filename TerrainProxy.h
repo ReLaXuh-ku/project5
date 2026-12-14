@@ -10,6 +10,7 @@ class Unit;
 class TerrainProxy
 {
 private:
+    friend class Game;
     std::unique_ptr<Terrain> terrain;
 
 public:

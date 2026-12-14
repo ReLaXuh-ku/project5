@@ -6,6 +6,7 @@
 class Barracks : public Building
 {
 private:
+    friend class Game;
     int health_upgrade_bonus;
     int armor_upgrade_bonus;
 

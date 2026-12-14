@@ -13,6 +13,7 @@ class Terrain;
 class FieldCell
 {
 private:
+    friend class Game;
     COORD position;
 
     TerrainProxy terrain;

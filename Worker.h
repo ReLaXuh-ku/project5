@@ -14,6 +14,7 @@ class Worker :
     public std::enable_shared_from_this<Worker>
 {
 private:
+    friend class Game;
     static constexpr int carry_capacity = 100;
 
     ResourceStorage carried_resources;

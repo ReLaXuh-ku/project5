@@ -8,6 +8,8 @@
 #include "GameMediator.h"
 #include "UnitType.h"
 
+struct GameMemento;
+
 class Unit : public ICombatTarget
 {
 private:

@@ -13,6 +13,7 @@ class NeutralObject;
 class Field
 {
 private:
+    friend class Game;
     int width;
     int height;
 

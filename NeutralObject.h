@@ -8,6 +8,7 @@
 class NeutralObject
 {
 private:
+    friend class Game;
     std::unique_ptr<InteractionStrategy> strategy;
     bool active;
 

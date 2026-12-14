@@ -5,6 +5,7 @@
 class ResourceStorage
 {
 private:
+    friend class Game;
     int capacity;
     int wood_amount;
     int stone_amount;

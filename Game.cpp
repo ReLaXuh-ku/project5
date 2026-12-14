@@ -8,6 +8,7 @@
 #include <string>
 
 #include "Barracks.h"
+#include "Forest.h"
 #include "Base.h"
 #include "BaseFactory.h"
 #include "Building.h"
@@ -17,6 +18,13 @@
 #include "GameEvent.h"
 #include "LogEvent.h"
 #include "Hospital.h"
+#include "PowerFountain.h"
+#include "Rock.h"
+#include "Swamp.h"
+#include "Spy.h"
+#include "TrainingCamp.h"
+#include "Trap.h"
+#include "TreasureChest.h"
 #include "Laboratory.h"
 #include "NeutralObject.h"
 #include "PlayerUpgrades.h"
@@ -27,6 +35,8 @@
 #include "UnitFactories.h"
 #include "Warehouse.h"
 #include "Worker.h"
+
+#include <stdexcept>
 
 class Game::EventRelay : public Observer
 {
@@ -147,6 +157,207 @@ Game::~Game()
         mediator.unsubscribe(event_relay.get());
         event_relay.reset();
     }
+}
+
+GameMemento Game::create_memento() const
+{
+    const auto to_position = [](COORD position)
+    {
+        return PositionData{ position.X, position.Y };
+    };
+    const auto to_storage = [](const ResourceStorage& storage)
+    {
+        return ResourceStorageData{
+            storage.capacity, storage.wood_amount, storage.stone_amount
+        };
+    };
+
+    GameMemento result;
+    result.map.width = field.width;
+    result.map.height = field.height;
+    result.map.cells.reserve(static_cast<std::size_t>(field.width) * field.height);
+
+    for (const std::vector<FieldCell>& row : field.grid)
+    {
+        for (const FieldCell& cell : row)
+        {
+            CellData cell_data;
+            cell_data.position = to_position(cell.position);
+            cell_data.terrain.position = cell_data.position;
+            const Terrain* terrain = cell.terrain.terrain.get();
+            if (terrain != nullptr)
+            {
+                cell_data.terrain.position = to_position(terrain->get_position());
+                if (dynamic_cast<const Forest*>(terrain) != nullptr)
+                    cell_data.terrain.type = TerrainTypeData::forest;
+                else if (dynamic_cast<const Rock*>(terrain) != nullptr)
+                    cell_data.terrain.type = TerrainTypeData::rock;
+                else if (dynamic_cast<const Swamp*>(terrain) != nullptr)
+                    cell_data.terrain.type = TerrainTypeData::swamp;
+                else
+                    throw std::logic_error("Unsupported terrain type in GameMemento");
+            }
+
+            if (cell.unit != nullptr)
+                cell_data.unit_id = cell.unit->object_id;
+            if (cell.building != nullptr)
+                cell_data.building_id = cell.building->object_id;
+            if (cell.neutral_object != nullptr)
+            {
+                NeutralObjectData neutral;
+                neutral.position = to_position(cell.neutral_object->position);
+                neutral.active = cell.neutral_object->active;
+                const NeutralObject* object = cell.neutral_object.get();
+                if (dynamic_cast<const TrainingCamp*>(object) != nullptr)
+                    neutral.type = NeutralObjectTypeData::training_camp;
+                else if (dynamic_cast<const Trap*>(object) != nullptr)
+                    neutral.type = NeutralObjectTypeData::trap;
+                else if (dynamic_cast<const TreasureChest*>(object) != nullptr)
+                    neutral.type = NeutralObjectTypeData::treasure_chest;
+                else if (dynamic_cast<const PowerFountain*>(object) != nullptr)
+                    neutral.type = NeutralObjectTypeData::power_fountain;
+                else
+                    throw std::logic_error("Unsupported neutral object type in GameMemento");
+                cell_data.has_neutral_object = true;
+                cell_data.neutral_object = neutral;
+                result.neutral_objects.push_back(neutral);
+            }
+            result.map.cells.push_back(cell_data);
+        }
+    }
+
+    for (int id : get_unit_ids())
+    {
+        const std::shared_ptr<Unit> unit = find_unit(id);
+        if (unit == nullptr)
+            continue;
+        UnitData data;
+        data.object_id = unit->object_id;
+        data.type = unit->type;
+        data.is_player = unit->is_player;
+        data.position = to_position(unit->position);
+        data.health = unit->health.get_health();
+        data.maximum_health = unit->health.get_max_health();
+        data.armor = unit->armor.get_armor();
+        data.attack = unit->attack.get_damage();
+        data.range = unit->range.get_range();
+        data.speed = unit->speed.get_speed();
+        data.death_logged = unit->death_logged;
+        data.death_notified = unit->death_notified;
+        if (const auto worker = std::dynamic_pointer_cast<Worker>(unit))
+        {
+            data.worker.carried_resources = to_storage(worker->carried_resources);
+            data.worker.current_task = worker->current_task;
+            data.worker.task_target = to_position(worker->task_target);
+            data.worker.task_progress = worker->task_progress;
+            data.worker.required_progress = worker->required_progress;
+            data.worker.task_generation = worker->task_generation;
+        }
+        if (const auto spy = std::dynamic_pointer_cast<Spy>(unit))
+            data.spy.stolen_resources = to_storage(spy->stolen_resources);
+        result.units.push_back(data);
+    }
+
+    for (int id : get_building_ids())
+    {
+        const std::shared_ptr<Building> building = find_building(id);
+        if (building == nullptr)
+            continue;
+        BuildingData data;
+        data.object_id = building->object_id;
+        data.type = building->type;
+        data.is_player = building->is_player;
+        data.position = to_position(building->position);
+        data.health = building->health.get_health();
+        data.maximum_health = building->health.get_max_health();
+        data.armor = building->armor.get_armor();
+        data.state = building->state;
+        data.level = building->level;
+        data.construction_progress = building->construction_progress;
+        data.construction_required = building->construction_required;
+        data.upgrade_progress = building->upgrade_progress;
+        data.upgrade_required = building->upgrade_required;
+
+        if (const auto base = std::dynamic_pointer_cast<Base>(building))
+        {
+            data.base.storage = to_storage(base->storage);
+            data.base.capacity_per_level = base->capacity_per_level;
+            data.base.health_upgrade_bonus = base->health_upgrade_bonus;
+            data.base.armor_upgrade_bonus = base->armor_upgrade_bonus;
+            data.base.max_buildings = base->max_buildings;
+            data.base.max_units = base->max_units;
+            data.base.buildings_per_level = base->buildings_per_level;
+            data.base.units_per_level = base->units_per_level;
+            data.base.current_buildings = base->current_buildings;
+            data.base.current_units = base->current_units;
+            for (const auto& weak : base->warehouses)
+                if (const auto warehouse = weak.lock())
+                    data.base.warehouse_ids.push_back(warehouse->get_object_id());
+            data.base.registered_unit_ids.assign(base->registered_unit_ids.begin(), base->registered_unit_ids.end());
+            data.base.registered_building_ids.assign(base->registered_building_ids.begin(), base->registered_building_ids.end());
+            std::sort(data.base.warehouse_ids.begin(), data.base.warehouse_ids.end());
+            std::sort(data.base.registered_unit_ids.begin(), data.base.registered_unit_ids.end());
+            std::sort(data.base.registered_building_ids.begin(), data.base.registered_building_ids.end());
+            if (base->is_player_building()) result.progress.player_base_id = base->object_id;
+            else result.progress.enemy_base_id = base->object_id;
+        }
+        else if (const auto barracks = std::dynamic_pointer_cast<Barracks>(building))
+        {
+            data.barracks = { barracks->health_upgrade_bonus, barracks->armor_upgrade_bonus };
+        }
+        else if (const auto warehouse = std::dynamic_pointer_cast<Warehouse>(building))
+        {
+            data.warehouse.storage = to_storage(warehouse->storage);
+            data.warehouse.capacity_per_level = warehouse->capacity_per_level;
+            data.warehouse.health_upgrade_bonus = warehouse->health_upgrade_bonus;
+            data.warehouse.armor_upgrade_bonus = warehouse->armor_upgrade_bonus;
+        }
+        else if (const auto hospital = std::dynamic_pointer_cast<Hospital>(building))
+        {
+            data.hospital = { hospital->hospital_power, hospital->hospital_power_upgrade_bonus,
+                hospital->health_upgrade_bonus, hospital->armor_upgrade_bonus };
+        }
+        else if (const auto laboratory = std::dynamic_pointer_cast<Laboratory>(building))
+        {
+            data.laboratory.health_upgrade_bonus = laboratory->health_upgrade_bonus;
+            data.laboratory.armor_upgrade_bonus = laboratory->armor_upgrade_bonus;
+            data.laboratory.health_upgrade_researched = laboratory->health_upgrade_researched;
+            data.laboratory.cannoneer_researched = laboratory->cannoneer_researched;
+            data.laboratory.samurai_researched = laboratory->samurai_researched;
+            data.laboratory.current_research = laboratory->current_research;
+            data.laboratory.research_in_progress = laboratory->research_in_progress;
+            data.laboratory.research_progress = laboratory->research_progress;
+            data.laboratory.research_required = laboratory->research_required;
+            data.laboratory.research_generation = laboratory->research_generation;
+        }
+        else
+        {
+            throw std::logic_error("Unsupported building type in GameMemento");
+        }
+        result.buildings.push_back(data);
+    }
+
+    result.progress.next_object_id = next_object_id;
+    for (const auto& entry : movement_tasks)
+    {
+        MovementTaskData task;
+        task.unit_id = entry.first;
+        task.requested_target = to_position(entry.second.requested_target);
+        task.reachable_target = to_position(entry.second.reachable_target);
+        task.next_step = entry.second.next_step;
+        task.generation = entry.second.generation;
+        task.route.reserve(entry.second.route.size());
+        for (COORD position : entry.second.route)
+            task.route.push_back(to_position(position));
+        result.progress.movement_tasks.push_back(std::move(task));
+    }
+    for (const auto& entry : movement_generations)
+        result.progress.movement_generations.push_back({ entry.first, entry.second });
+    std::sort(result.progress.movement_tasks.begin(), result.progress.movement_tasks.end(),
+        [](const MovementTaskData& a, const MovementTaskData& b) { return a.unit_id < b.unit_id; });
+    std::sort(result.progress.movement_generations.begin(), result.progress.movement_generations.end(),
+        [](const MovementGenerationData& a, const MovementGenerationData& b) { return a.unit_id < b.unit_id; });
+    return result;
 }
 
 std::size_t Game::side_index(bool is_player)

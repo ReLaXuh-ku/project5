@@ -7,6 +7,7 @@
 class Warehouse : public Building, public IResourceContainer
 {
 private:
+    friend class Game;
     ResourceStorage storage;
 
     int capacity_per_level;

@@ -16,6 +16,7 @@ class Base :
     public Observer
 {
 private:
+    friend class Game;
     ResourceStorage storage;
 
     std::vector<std::weak_ptr<Warehouse>> warehouses;

@@ -5,6 +5,7 @@
 class Hospital : public Building
 {
 private:
+    friend class Game;
     int hospital_power;
     int hospital_power_upgrade_bonus;
 

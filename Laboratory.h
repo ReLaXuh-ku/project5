@@ -8,6 +8,7 @@
 class Laboratory : public Building
 {
 private:
+    friend class Game;
     static constexpr int unit_health_bonus = 20;
 
     int health_upgrade_bonus;

@@ -11,6 +11,7 @@
 
 #include "BuildingType.h"
 #include "Field.h"
+#include "GameMemento.h"
 #include "GameMediator.h"
 #include "LogMediator.h"
 #include "ResearchType.h"
@@ -31,6 +32,7 @@ class Worker;
 class Game
 {
 private:
+    friend class GameThread;
     class EventRelay;
 
     struct MovementTask
@@ -167,4 +169,7 @@ public:
     std::shared_ptr<Building> get_building(int building_id) const;
     std::vector<int> get_unit_ids() const;
     std::vector<int> get_building_ids() const;
+
+private:
+    GameMemento create_memento() const;
 };

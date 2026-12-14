@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -100,8 +100,9 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -123,8 +124,157 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="AttackCommand.cpp" />
+    <ClCompile Include="Barracks.cpp" />
+    <ClCompile Include="Base.cpp" />
+    <ClCompile Include="BaseFactory.cpp" />
+    <ClCompile Include="Bruiser.cpp" />
+    <ClCompile Include="BuildBuildingCommand.cpp" />
+    <ClCompile Include="Building.cpp" />
+    <ClCompile Include="BuildingConstructionConfig.cpp" />
+    <ClCompile Include="BuildingFactories.cpp" />
+    <ClCompile Include="CancelCollectionCommand.cpp" />
+    <ClCompile Include="Cannoneer.cpp" />
+    <ClCompile Include="CollectResourceCommand.cpp" />
+    <ClCompile Include="CommandChain.cpp" />
+    <ClCompile Include="CommandHistory.cpp" />
+    <ClCompile Include="CommandThread.cpp" />
+    <ClCompile Include="CreateUnitCommand.cpp" />
+    <ClCompile Include="DistributeResourcesCommand.cpp" />
+    <ClCompile Include="Field.cpp" />
+    <ClCompile Include="FieldCell.cpp" />
+    <ClCompile Include="Forest.cpp" />
+    <ClCompile Include="Game.cpp" />
+    <ClCompile Include="GameEventLog.cpp" />
+    <ClCompile Include="GameFacade.cpp" />
+    <ClCompile Include="GameMediator.cpp" />
+    <ClCompile Include="GameThread.cpp" />
+    <ClCompile Include="HealCommand.cpp" />
+    <ClCompile Include="Healer.cpp" />
+    <ClCompile Include="Hospital.cpp" />
+    <ClCompile Include="InputThread.cpp" />
+    <ClCompile Include="Laboratory.cpp" />
+    <ClCompile Include="LogFormatters.cpp" />
+    <ClCompile Include="Loggers.cpp" />
+    <ClCompile Include="LoggingProxy.cpp" />
+    <ClCompile Include="LogMediator.cpp" />
+    <ClCompile Include="MoveUnitCommand.cpp" />
+    <ClCompile Include="NeutralObject.cpp" />
+    <ClCompile Include="PowerFountain.cpp" />
+    <ClCompile Include="PowerFountainStrategy.cpp" />
     <ClCompile Include="project5.cpp" />
+    <ClCompile Include="ResearchCommand.cpp" />
+    <ClCompile Include="ResourceCost.cpp" />
+    <ClCompile Include="ResourceStorage.cpp" />
+    <ClCompile Include="Rock.cpp" />
+    <ClCompile Include="Samurai.cpp" />
+    <ClCompile Include="Soldier.cpp" />
+    <ClCompile Include="Spy.cpp" />
+    <ClCompile Include="Swamp.cpp" />
+    <ClCompile Include="TaskScheduler.cpp" />
+    <ClCompile Include="TerrainProxy.cpp" />
+    <ClCompile Include="TrainingCamp.cpp" />
+    <ClCompile Include="TrainingCampStrategy.cpp" />
+    <ClCompile Include="Trap.cpp" />
+    <ClCompile Include="TrapStrategy.cpp" />
+    <ClCompile Include="TreasureChest.cpp" />
+    <ClCompile Include="TreasureChestStrategy.cpp" />
+    <ClCompile Include="Unit.cpp" />
+    <ClCompile Include="UnitFactories.cpp" />
+    <ClCompile Include="UpgradeBuildingCommand.cpp" />
+    <ClCompile Include="Warehouse.cpp" />
+    <ClCompile Include="Worker.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AttackCommand.h" />
+    <ClInclude Include="attributes.h" />
+    <ClInclude Include="Barracks.h" />
+    <ClInclude Include="Base.h" />
+    <ClInclude Include="BaseFactory.h" />
+    <ClInclude Include="Bruiser.h" />
+    <ClInclude Include="BuildBuildingCommand.h" />
+    <ClInclude Include="Building.h" />
+    <ClInclude Include="BuildingConstructionConfig.h" />
+    <ClInclude Include="BuildingFactories.h" />
+    <ClInclude Include="BuildingFactory.h" />
+    <ClInclude Include="BuildingState.h" />
+    <ClInclude Include="BuildingType.h" />
+    <ClInclude Include="CancelCollectionCommand.h" />
+    <ClInclude Include="Cannoneer.h" />
+    <ClInclude Include="CollectResourceCommand.h" />
+    <ClInclude Include="Command.h" />
+    <ClInclude Include="CommandChain.h" />
+    <ClInclude Include="CommandHistory.h" />
+    <ClInclude Include="CommandRequest.h" />
+    <ClInclude Include="CommandThread.h" />
+    <ClInclude Include="CreateUnitCommand.h" />
+    <ClInclude Include="DistributeResourcesCommand.h" />
+    <ClInclude Include="EventType.h" />
+    <ClInclude Include="Field.h" />
+    <ClInclude Include="FieldCell.h" />
+    <ClInclude Include="Forest.h" />
+    <ClInclude Include="Game.h" />
+    <ClInclude Include="GameEvent.h" />
+    <ClInclude Include="GameEventLog.h" />
+    <ClInclude Include="GameFacade.h" />
+    <ClInclude Include="GameMediator.h" />
+    <ClInclude Include="GameMemento.h" />
+    <ClInclude Include="GameThread.h" />
+    <ClInclude Include="HealCommand.h" />
+    <ClInclude Include="Healer.h" />
+    <ClInclude Include="Hospital.h" />
+    <ClInclude Include="ICombatTarget.h" />
+    <ClInclude Include="ILogFormatter.h" />
+    <ClInclude Include="ILogger.h" />
+    <ClInclude Include="ILogObserver.h" />
+    <ClInclude Include="InputThread.h" />
+    <ClInclude Include="InteractionContext.h" />
+    <ClInclude Include="InteractionStrategy.h" />
+    <ClInclude Include="IResourceContainer.h" />
+    <ClInclude Include="Laboratory.h" />
+    <ClInclude Include="LogErrorReporter.h" />
+    <ClInclude Include="LogEvent.h" />
+    <ClInclude Include="LogFormatters.h" />
+    <ClInclude Include="Loggers.h" />
+    <ClInclude Include="LoggingProxy.h" />
+    <ClInclude Include="LogMediator.h" />
+    <ClInclude Include="MoveUnitCommand.h" />
+    <ClInclude Include="NeutralObject.h" />
+    <ClInclude Include="Observer.h" />
+    <ClInclude Include="PlayerUpgrades.h" />
+    <ClInclude Include="PowerFountain.h" />
+    <ClInclude Include="PowerFountainStrategy.h" />
+    <ClInclude Include="ResearchCommand.h" />
+    <ClInclude Include="ResearchType.h" />
+    <ClInclude Include="ResourceCost.h" />
+    <ClInclude Include="ResourceGatheringConfig.h" />
+    <ClInclude Include="ResourceStorage.h" />
+    <ClInclude Include="ResourceType.h" />
+    <ClInclude Include="Rock.h" />
+    <ClInclude Include="Samurai.h" />
+    <ClInclude Include="Soldier.h" />
+    <ClInclude Include="Spy.h" />
+    <ClInclude Include="Swamp.h" />
+    <ClInclude Include="TaskScheduler.h" />
+    <ClInclude Include="Terrain.h" />
+    <ClInclude Include="TerrainProxy.h" />
+    <ClInclude Include="ThreadSafeQueue.h" />
+    <ClInclude Include="TrainingCamp.h" />
+    <ClInclude Include="TrainingCampStrategy.h" />
+    <ClInclude Include="Trap.h" />
+    <ClInclude Include="TrapStrategy.h" />
+    <ClInclude Include="TreasureChest.h" />
+    <ClInclude Include="TreasureChestStrategy.h" />
+    <ClInclude Include="Unit.h" />
+    <ClInclude Include="UnitFactories.h" />
+    <ClInclude Include="UnitFactory.h" />
+    <ClInclude Include="UnitType.h" />
+    <ClInclude Include="UpgradeBuildingCommand.h" />
+    <ClInclude Include="Warehouse.h" />
+    <ClInclude Include="Worker.h" />
+    <ClInclude Include="WorkerTaskType.h" />
+  </ItemGroup>
+
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

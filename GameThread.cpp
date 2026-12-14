@@ -314,6 +314,10 @@ void GameThread::run()
             notifications = process_timer_tick(
                 game, worker_snapshot, research_snapshot, movement_snapshot,
                 state_changed);
+
+            // Capture only after commands and this tick's processes have finished.
+            const GameMemento tick_memento = game.create_memento();
+            (void)tick_memento;
         }
 
         if (status_requested ||

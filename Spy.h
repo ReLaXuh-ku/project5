@@ -6,6 +6,7 @@
 class Spy : public Unit
 {
 private:
+    friend class Game;
     static constexpr int carry_capacity = 100;
 
     ResourceStorage stolen_resources;
