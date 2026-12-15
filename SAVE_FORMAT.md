@@ -49,4 +49,4 @@ A movement task is unit ID, requested target, reachable target, route vector, ne
 - Each movement route: 1,000,000 positions.
 - Current DTO has no strings, so no string-length bound applies.
 
-The decoder checks the fixed bounds before reserving collection storage, validates enum and bool encodings, checks exact payload length and rejects trailing bytes. Schema or file-format changes require a version change.
+The decoder checks the fixed bounds before reserving collection storage, validates enum and bool encodings, checks exact payload length and rejects trailing bytes. It also checks map dimensions and cell coverage, coordinate bounds, unique object IDs and placements, resource capacities, base references, and active route geometry/generation links. Schema or file-format changes require a version change.

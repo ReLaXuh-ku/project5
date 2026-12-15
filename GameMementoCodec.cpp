@@ -1,13 +1,16 @@
 #include "GameMementoCodec.h"
+#include "FileValidator.h"
 
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <algorithm>
+#include <cstdlib>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace
 {
-    constexpr char signature[] = "GAME_SAVE_V1";
-    constexpr std::uint16_t format_version = 1;
     constexpr std::uint32_t max_objects = 100000;
     constexpr std::uint32_t max_cells = 1000000;
     constexpr std::uint32_t max_route = 1000000;
@@ -16,6 +19,257 @@ namespace
     {
         if (count > maximum)
             throw std::length_error(std::string("Collection limit exceeded: ") + label);
+    }
+
+    bool inside(const PositionData& p, std::int32_t width, std::int32_t height)
+    {
+        return p.x >= 0 && p.y >= 0 && p.x < width && p.y < height;
+    }
+
+    void validate_storage(const ResourceStorageData& storage, const char* label)
+    {
+        const std::int64_t amount = static_cast<std::int64_t>(storage.wood_amount) + storage.stone_amount;
+        if (storage.capacity < 0 || storage.wood_amount < 0 || storage.stone_amount < 0 || amount > storage.capacity)
+            throw std::runtime_error(std::string("Invalid resource storage: ") + label);
+    }
+
+    void validate_memento(const GameMemento& m)
+    {
+        if (m.map.width <= 0 || m.map.height <= 0 || m.map.width > 32768 || m.map.height > 32768)
+            throw std::runtime_error("Invalid map dimensions");
+        const std::uint64_t cell_total = static_cast<std::uint64_t>(m.map.width) * static_cast<std::uint64_t>(m.map.height);
+        if (cell_total > max_cells || cell_total != m.map.cells.size())
+            throw std::runtime_error("Map cell count does not match map dimensions");
+
+        require_limit(m.map.cells.size(), max_cells, "map cells");
+        require_limit(m.units.size(), max_objects, "units");
+        require_limit(m.buildings.size(), max_objects, "buildings");
+        require_limit(m.progress.movement_tasks.size(), max_objects, "movement tasks");
+        require_limit(m.progress.movement_generations.size(), max_objects, "movement generations");
+
+        std::unordered_map<std::int32_t, const UnitData*> units;
+        std::unordered_map<std::int32_t, const BuildingData*> buildings;
+        std::unordered_set<std::int32_t> object_ids;
+        std::int32_t maximum_id = 0;
+        for (const UnitData& unit : m.units)
+        {
+            if (unit.object_id <= 0 || !object_ids.insert(unit.object_id).second)
+                throw std::runtime_error("Unit IDs must be positive and unique");
+            maximum_id = (std::max)(maximum_id, unit.object_id);
+            if (!inside(unit.position, m.map.width, m.map.height)) throw std::runtime_error("Unit coordinate is outside the map");
+            if (unit.health <= 0 || unit.maximum_health < unit.health || unit.armor < 0 || unit.attack < 0 || unit.range <= 0 || unit.speed <= 0)
+                throw std::runtime_error("Invalid unit characteristics");
+            validate_storage(unit.worker.carried_resources, "worker inventory");
+            validate_storage(unit.spy.stolen_resources, "spy inventory");
+            if (unit.type == UnitType::worker)
+            {
+                if (unit.worker.carried_resources.capacity != 100 || unit.worker.task_progress < 0 || unit.worker.required_progress < 0)
+                    throw std::runtime_error("Invalid worker state");
+                if (unit.worker.current_task != WorkerTaskType::none && !inside(unit.worker.task_target, m.map.width, m.map.height))
+                    throw std::runtime_error("Worker task coordinate is outside the map");
+                if (unit.worker.current_task == WorkerTaskType::upgrading && unit.worker.required_progress <= 0)
+                    throw std::runtime_error("Invalid worker upgrade progress");
+                if (unit.worker.current_task == WorkerTaskType::none &&
+                    (unit.worker.task_progress != 0 || unit.worker.required_progress != 0))
+                    throw std::runtime_error("Idle worker has task progress");
+            }
+            else if (unit.worker.current_task != WorkerTaskType::none || unit.worker.task_progress != 0 || unit.worker.required_progress != 0)
+                throw std::runtime_error("Non-worker contains worker task state");
+            if (unit.type == UnitType::spy && unit.spy.stolen_resources.capacity != 100)
+                throw std::runtime_error("Invalid spy resource capacity");
+            units.emplace(unit.object_id, &unit);
+        }
+
+        for (const BuildingData& building : m.buildings)
+        {
+            if (building.object_id <= 0 || !object_ids.insert(building.object_id).second)
+                throw std::runtime_error("Building IDs must be positive and unique");
+            maximum_id = (std::max)(maximum_id, building.object_id);
+            if (!inside(building.position, m.map.width, m.map.height)) throw std::runtime_error("Building coordinate is outside the map");
+            if (building.health <= 0 || building.maximum_health < building.health || building.armor < 0 || building.level < 0 || building.level > 3 || building.state == BuildingState::destroyed)
+                throw std::runtime_error("Invalid building characteristics");
+            if (building.construction_progress < 0 || building.construction_required < 0 || building.upgrade_progress < 0 || building.upgrade_required < 0)
+                throw std::runtime_error("Negative building process progress");
+            if (building.state == BuildingState::under_construction)
+            {
+                if (building.level != 0 || building.construction_required <= 0 || building.construction_progress > building.construction_required)
+                    throw std::runtime_error("Invalid construction state");
+            }
+            else if (building.construction_progress != 0 || building.construction_required != 0)
+                throw std::runtime_error("Completed building contains construction progress");
+            if (building.state == BuildingState::upgrading)
+            {
+                if (building.level <= 0 || building.level >= 3 || building.upgrade_required <= 0 || building.upgrade_progress > building.upgrade_required)
+                    throw std::runtime_error("Invalid upgrade state");
+            }
+            else if (building.upgrade_progress != 0 || building.upgrade_required != 0)
+                throw std::runtime_error("Non-upgrading building contains upgrade progress");
+            validate_storage(building.base.storage, "base storage");
+            validate_storage(building.warehouse.storage, "warehouse storage");
+            if (building.type == BuildingType::base)
+            {
+                const BaseData& base = building.base;
+                require_limit(base.warehouse_ids.size(), max_objects, "base warehouses");
+                require_limit(base.registered_unit_ids.size(), max_objects, "base units");
+                require_limit(base.registered_building_ids.size(), max_objects, "base buildings");
+                if (base.capacity_per_level < 0 || base.health_upgrade_bonus < 0 || base.armor_upgrade_bonus < 0 ||
+                    base.max_buildings < 0 || base.max_units < 0 || base.current_buildings < 0 || base.current_units < 0 ||
+                    base.current_buildings > base.max_buildings || base.current_units > base.max_units ||
+                    base.current_buildings != static_cast<std::int32_t>(base.registered_building_ids.size()) ||
+                    base.current_units != static_cast<std::int32_t>(base.registered_unit_ids.size()))
+                    throw std::runtime_error("Invalid base limits");
+                require_limit(base.warehouse_ids.size(), max_objects, "base warehouses");
+                require_limit(base.registered_unit_ids.size(), max_objects, "base units");
+                require_limit(base.registered_building_ids.size(), max_objects, "base buildings");
+                auto unique_positive = [](const std::vector<std::int32_t>& ids, const char* label)
+                {
+                    std::unordered_set<std::int32_t> seen;
+                    for (const auto id : ids) if (id <= 0 || !seen.insert(id).second)
+                        throw std::runtime_error(std::string("Invalid or repeated ID in ") + label);
+                };
+                unique_positive(base.warehouse_ids, "base warehouse list");
+                unique_positive(base.registered_unit_ids, "base unit list");
+                unique_positive(base.registered_building_ids, "base building list");
+            }
+            if (building.type == BuildingType::laboratory)
+            {
+                const auto& lab = building.laboratory;
+                if (lab.research_progress < 0 || lab.research_required < 0 ||
+                    (lab.research_in_progress && (lab.research_required <= 0 || lab.research_progress > lab.research_required)) ||
+                    (!lab.research_in_progress && (lab.research_progress != 0 || lab.research_required != 0)))
+                    throw std::runtime_error("Invalid laboratory research state");
+            }
+            buildings.emplace(building.object_id, &building);
+        }
+
+        std::unordered_set<std::uint64_t> seen_cells;
+        std::unordered_set<std::int32_t> placed_units;
+        std::unordered_set<std::int32_t> placed_buildings;
+        for (const CellData& cell : m.map.cells)
+        {
+            if (!inside(cell.position, m.map.width, m.map.height)) throw std::runtime_error("Cell coordinate is outside the map");
+            const std::uint64_t key = static_cast<std::uint64_t>(cell.position.y) * m.map.width + cell.position.x;
+            if (!seen_cells.insert(key).second) throw std::runtime_error("Duplicate map cell coordinate");
+            if (cell.unit_id != 0 && cell.building_id != 0) throw std::runtime_error("Cell contains both a unit and a building");
+            if (cell.unit_id != 0)
+            {
+                const auto it = units.find(cell.unit_id);
+                if (it == units.end() || it->second->position.x != cell.position.x || it->second->position.y != cell.position.y || !placed_units.insert(cell.unit_id).second)
+                    throw std::runtime_error("Invalid or duplicate unit placement in map");
+            }
+            if (cell.building_id != 0)
+            {
+                const auto it = buildings.find(cell.building_id);
+                if (it == buildings.end() || it->second->position.x != cell.position.x || it->second->position.y != cell.position.y || !placed_buildings.insert(cell.building_id).second)
+                    throw std::runtime_error("Invalid or duplicate building placement in map");
+            }
+            if (cell.terrain.type != TerrainTypeData::none &&
+                (cell.terrain.position.x != cell.position.x || cell.terrain.position.y != cell.position.y))
+                throw std::runtime_error("Terrain coordinate does not match its cell");
+            if (cell.has_neutral_object && (!cell.neutral_object.active ||
+                cell.neutral_object.position.x != cell.position.x || cell.neutral_object.position.y != cell.position.y))
+                throw std::runtime_error("Invalid neutral object placement");
+        }
+        if (placed_units.size() != units.size() || placed_buildings.size() != buildings.size())
+            throw std::runtime_error("An entity is missing from map placement data");
+        if (m.progress.next_object_id < 0 || (m.progress.next_object_id > 0 && m.progress.next_object_id <= maximum_id))
+            throw std::runtime_error("Invalid next object ID");
+
+        std::unordered_set<std::int32_t> movement_ids;
+        for (const auto& task : m.progress.movement_tasks)
+        {
+            const auto unit = units.find(task.unit_id);
+            if (unit == units.end() || !movement_ids.insert(task.unit_id).second || task.generation == 0 ||
+                task.next_step > task.route.size() || task.route.empty() || !inside(task.reachable_target, m.map.width, m.map.height))
+                throw std::runtime_error("Invalid movement task");
+            require_limit(task.route.size(), max_route, "movement route");
+            if (task.route.back().x != task.reachable_target.x || task.route.back().y != task.reachable_target.y)
+                throw std::runtime_error("Movement route does not end at reachable target");
+            if (task.next_step > 0 && (unit->second->position.x != task.route[task.next_step - 1].x || unit->second->position.y != task.route[task.next_step - 1].y))
+                throw std::runtime_error("Movement progress does not match unit position");
+            if (task.next_step == 0 && (task.route.front().x == unit->second->position.x && task.route.front().y == unit->second->position.y))
+                throw std::runtime_error("Movement route does not advance from unit position");
+            std::unordered_set<std::uint64_t> route_cells;
+            for (std::size_t i = 0; i < task.route.size(); ++i)
+            {
+                const PositionData current = task.route[i];
+                if (!inside(current, m.map.width, m.map.height)) throw std::runtime_error("Movement route coordinate is outside the map");
+                const std::uint64_t key = static_cast<std::uint64_t>(current.y) * m.map.width + current.x;
+                if (!route_cells.insert(key).second) throw std::runtime_error("Movement route revisits a cell");
+                if (i > 0)
+                {
+                    const int dx = static_cast<int>(current.x) - task.route[i - 1].x;
+                    const int dy = static_cast<int>(current.y) - task.route[i - 1].y;
+                    if (std::abs(dx) + std::abs(dy) != 1) throw std::runtime_error("Movement route contains non-adjacent cells");
+                }
+            }
+            if (task.next_step == 0 && route_cells.count(static_cast<std::uint64_t>(unit->second->position.y) * m.map.width + unit->second->position.x) != 0)
+                throw std::runtime_error("Movement route does not advance from unit position");
+        }
+        std::unordered_set<std::int32_t> generation_ids;
+        for (const auto& generation : m.progress.movement_generations)
+            if (generation.unit_id <= 0 || generation.generation == 0 || !generation_ids.insert(generation.unit_id).second)
+                throw std::runtime_error("Invalid or duplicate movement generation ID");
+        for (const auto& task : m.progress.movement_tasks)
+        {
+            const auto it = std::find_if(m.progress.movement_generations.begin(), m.progress.movement_generations.end(),
+                [&](const MovementGenerationData& g) { return g.unit_id == task.unit_id; });
+            if (it == m.progress.movement_generations.end() || it->generation != task.generation)
+                throw std::runtime_error("Movement generation does not match active task");
+        }
+        if (m.progress.player_base_id != 0)
+        {
+            const auto it = buildings.find(m.progress.player_base_id);
+            if (it == buildings.end() || it->second->type != BuildingType::base || !it->second->is_player)
+                throw std::runtime_error("Player base ID does not refer to the player base");
+        }
+        if (m.progress.enemy_base_id != 0)
+        {
+            const auto it = buildings.find(m.progress.enemy_base_id);
+            if (it == buildings.end() || it->second->type != BuildingType::base || it->second->is_player)
+                throw std::runtime_error("Enemy base ID does not refer to the enemy base");
+        }
+        if (m.progress.player_base_id != 0 && m.progress.player_base_id == m.progress.enemy_base_id)
+            throw std::runtime_error("Player and enemy base IDs must differ");
+
+        for (const BuildingData& base_building : m.buildings)
+        {
+            if (base_building.type != BuildingType::base) continue;
+            const BaseData& base = base_building.base;
+            for (const auto id : base.registered_unit_ids)
+            {
+                const auto it = units.find(id);
+                if (it == units.end() || it->second->is_player != base_building.is_player)
+                    throw std::runtime_error("Base registration references an invalid unit");
+            }
+            for (const auto id : base.registered_building_ids)
+            {
+                const auto it = buildings.find(id);
+                if (it == buildings.end() || it->second->type == BuildingType::base || it->second->is_player != base_building.is_player)
+                    throw std::runtime_error("Base registration references an invalid building");
+            }
+            for (const auto id : base.warehouse_ids)
+            {
+                const auto it = buildings.find(id);
+                if (it == buildings.end() || it->second->type != BuildingType::warehouse || it->second->is_player != base_building.is_player)
+                    throw std::runtime_error("Base warehouse list references an invalid warehouse");
+            }
+        }
+
+        for (const UnitData& unit : m.units)
+        {
+            if (unit.type != UnitType::worker || unit.worker.current_task == WorkerTaskType::none) continue;
+            if (unit.worker.current_task == WorkerTaskType::building || unit.worker.current_task == WorkerTaskType::upgrading)
+            {
+                const auto target = std::find_if(m.buildings.begin(), m.buildings.end(), [&](const BuildingData& b)
+                { return b.position.x == unit.worker.task_target.x && b.position.y == unit.worker.task_target.y; });
+                if (target == m.buildings.end() || target->is_player != unit.is_player ||
+                    (unit.worker.current_task == WorkerTaskType::building && target->state != BuildingState::under_construction) ||
+                    (unit.worker.current_task == WorkerTaskType::upgrading &&
+                        (target->state != BuildingState::upgrading || target->upgrade_progress != unit.worker.task_progress || target->upgrade_required != unit.worker.required_progress)))
+                    throw std::runtime_error("Worker task does not match its target building");
+            }
+        }
     }
 
     class Writer
@@ -176,19 +430,7 @@ std::uint32_t GameMementoCodec::crc32(const std::uint8_t* data, std::size_t size
 std::vector<std::uint8_t> GameMementoCodec::encode_payload(const GameMemento& m)
 {
     if (m.schema_version != GameMemento::current_schema_version) throw std::runtime_error("Unsupported GameMemento schema version");
-    require_limit(m.map.cells.size(), max_cells, "map cells");
-    require_limit(m.units.size(), max_objects, "units");
-    require_limit(m.buildings.size(), max_objects, "buildings");
-    require_limit(m.progress.movement_tasks.size(), max_objects, "movement tasks");
-    require_limit(m.progress.movement_generations.size(), max_objects, "movement generations");
-    for (const auto& building : m.buildings)
-    {
-        require_limit(building.base.warehouse_ids.size(), max_objects, "base warehouses");
-        require_limit(building.base.registered_unit_ids.size(), max_objects, "base units");
-        require_limit(building.base.registered_building_ids.size(), max_objects, "base buildings");
-    }
-    for (const auto& movement : m.progress.movement_tasks)
-        require_limit(movement.route.size(), max_route, "movement route");
+    validate_memento(m);
     Writer w; w.u32(m.schema_version); w.i32(m.map.width); w.i32(m.map.height);
     w.vector(m.map.cells, [&](const CellData& c) { write_cell(w, c); });
     w.vector(m.units, [&](const UnitData& u) { write_unit(w, u); });
@@ -213,6 +455,7 @@ GameMemento GameMementoCodec::decode_payload(const std::uint8_t* data, std::size
     n = r.count(max_objects, "movement tasks"); m.progress.movement_tasks.reserve(n); for (std::uint32_t i = 0; i < n; ++i) m.progress.movement_tasks.push_back(read_movement(r));
     n = r.count(max_objects, "movement generations"); m.progress.movement_generations.reserve(n); for (std::uint32_t i = 0; i < n; ++i) m.progress.movement_generations.push_back({ r.i32(), r.u64() });
     if (!r.done()) throw std::runtime_error("Trailing bytes in payload");
+    validate_memento(m);
     return m;
 }
 
@@ -220,24 +463,15 @@ std::vector<std::uint8_t> GameMementoCodec::encode_file(const GameMemento& m)
 {
     const auto payload = encode_payload(m);
     Writer w;
+    constexpr char signature[] = "GAME_SAVE_V1";
     for (int i = 0; i < 12; ++i) w.u8(static_cast<std::uint8_t>(signature[i]));
-    w.u16(format_version); w.u64(payload.size()); w.u32(crc32(payload.data(), payload.size()));
+    w.u16(FileValidator::current_format_version); w.u64(payload.size()); w.u32(crc32(payload.data(), payload.size()));
     w.bytes.insert(w.bytes.end(), payload.begin(), payload.end());
     return std::move(w.bytes);
 }
 
 GameMemento GameMementoCodec::decode_file(const std::uint8_t* data, std::size_t size)
 {
-    if (size > maximum_file_size) throw std::length_error("Save file exceeds 64 MiB limit");
-    if (size < header_size) throw std::runtime_error("Truncated save header");
-    if (data == nullptr) throw std::invalid_argument("Null save file buffer");
-    for (int i = 0; i < 12; ++i) if (data[i] != static_cast<std::uint8_t>(signature[i])) throw std::runtime_error("Invalid save signature");
-    Reader header(data + 12, 14);
-    if (header.u16() != format_version) throw std::runtime_error("Unsupported file format version");
-    const auto payload_size = header.u64(); const auto expected_crc = header.u32();
-    if (payload_size > maximum_file_size - header_size) throw std::length_error("Payload exceeds maximum save file size");
-    if (payload_size != size - header_size) throw std::runtime_error("Payload size does not match file length");
-    const auto actual_crc = crc32(data + header_size, static_cast<std::size_t>(payload_size));
-    if (actual_crc != expected_crc) throw std::runtime_error("Payload CRC32 mismatch");
-    return decode_payload(data + header_size, static_cast<std::size_t>(payload_size));
+    const ValidatedPayloadView payload = FileValidator::validate_container(data, size);
+    return decode_payload(payload.data, payload.size);
 }
