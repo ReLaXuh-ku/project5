@@ -444,6 +444,15 @@ int run_game_memento_tests()
             std::vector<std::uint8_t> replaced_bytes((std::istreambuf_iterator<char>(replaced)), {});
             replaced.close();
             require(GameMementoCodec::decode_file(replaced_bytes.data(), replaced_bytes.size()).units.empty(), "Existing file was not replaced");
+            const auto stable_bytes = replaced_bytes;
+            GameMemento invalid = make_fixture();
+            invalid.schema_version = GameMemento::current_schema_version + 1;
+            expect_throw([&] { GameSaver{}.save(path, invalid); }, "Invalid memento was written");
+            std::ifstream after_failure(path, std::ios::binary);
+            const std::vector<std::uint8_t> after_failure_bytes(
+                (std::istreambuf_iterator<char>(after_failure)), {});
+            require(after_failure_bytes == stable_bytes,
+                "A failed save damaged the existing save file");
         });
         run_case("transactional restoration of empty world", [] {
             Game game(3, 3);
@@ -485,6 +494,43 @@ int run_game_memento_tests()
             const int new_id = second.create_unit(3, UnitType::samurai, COORD{ 1, 4 });
             require(new_id == 200 && second.get_unit(new_id) != nullptr,
                 "Object ID sequence was not restored for new entities");
+        });
+        run_case("round-trip preserves units from both sides and distinct characteristics", [] {
+            GameMemento source = make_restore_fixture();
+            UnitData enemy_unit;
+            enemy_unit.object_id = 108;
+            enemy_unit.type = UnitType::bruiser;
+            enemy_unit.is_player = false;
+            enemy_unit.position = { 3, 4 };
+            enemy_unit.health = 37;
+            enemy_unit.maximum_health = 145;
+            enemy_unit.armor = 11;
+            enemy_unit.attack = 29;
+            enemy_unit.range = 3;
+            enemy_unit.speed = 4;
+            source.units.push_back(enemy_unit);
+            source.map.cells[23].unit_id = enemy_unit.object_id;
+            auto enemy_base = std::find_if(source.buildings.begin(), source.buildings.end(),
+                [](const BuildingData& building) { return building.object_id == 2; });
+            require(enemy_base != source.buildings.end(), "Enemy base missing from fixture");
+            enemy_base->base.registered_unit_ids.push_back(enemy_unit.object_id);
+            enemy_base->base.current_units = 1;
+
+            Game restored(2, 2);
+            restored.restore_memento(source);
+            const GameMemento actual = restored.create_memento();
+            require(GameMementoCodec::encode_payload(actual) ==
+                GameMementoCodec::encode_payload(source),
+                "Restored both-side DTO differs from source");
+            const auto found = std::find_if(actual.units.begin(), actual.units.end(),
+                [](const UnitData& unit) { return unit.object_id == 108; });
+            require(found != actual.units.end() && !found->is_player &&
+                found->health == 37 && found->maximum_health == 145 &&
+                found->armor == 11 && found->attack == 29 &&
+                found->range == 3 && found->speed == 4,
+                "Enemy unit identity or characteristics changed during restore");
+            require(actual.progress.next_object_id > 108,
+                "Next object ID is not beyond IDs restored for both sides");
         });
         run_case("failed restoration leaves the existing world unchanged", [] {
             Game game(2, 2);
