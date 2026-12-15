@@ -6,12 +6,20 @@
 
 #include "Observer.h"
 
+class Game;
+
 class GameMediator
 {
 private:
+    friend class Game;
     std::vector<std::weak_ptr<Observer>> observers;
 
     mutable std::mutex observers_mutex;
+
+    void replace_observers(
+        const std::vector<const Observer*>& removed,
+        const std::vector<std::shared_ptr<Observer>>& added
+    );
 
 public:
     GameMediator() = default;
@@ -27,4 +35,5 @@ public:
     void notify(const GameEvent& event);
 
     void remove_expired_observers();
+
 };

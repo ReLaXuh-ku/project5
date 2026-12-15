@@ -33,6 +33,7 @@ class Game
 {
 private:
     friend class GameThread;
+    friend int run_game_memento_tests();
     class EventRelay;
 
     struct MovementTask
@@ -171,5 +172,7 @@ public:
     std::vector<int> get_building_ids() const;
 
 private:
+    // Called by GameThread at a tick boundary after staging and validation.
     GameMemento create_memento() const;
+    void restore_memento(const GameMemento& memento);
 };

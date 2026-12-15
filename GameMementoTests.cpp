@@ -3,6 +3,18 @@
 #include "GameMementoCodec.h"
 #include "GameLoader.h"
 #include "GameSaver.h"
+#include "Game.h"
+#include "Worker.h"
+#include "Bruiser.h"
+#include "Samurai.h"
+#include "Soldier.h"
+#include "Healer.h"
+#include "Cannoneer.h"
+#include "Spy.h"
+#include "Laboratory.h"
+#include "Barracks.h"
+#include "Warehouse.h"
+#include "Hospital.h"
 
 #include <Windows.h>
 #include <array>
@@ -29,7 +41,7 @@ namespace
                 m.map.cells.push_back(cell);
             }
         UnitData u; u.object_id = 17; u.type = UnitType::worker; u.is_player = true; u.position = { 0, 0 }; u.health = 81; u.maximum_health = 100; u.armor = 4; u.attack = 6; u.range = 1; u.speed = 2; u.death_logged = true;
-        u.worker.carried_resources = { 100, 25, 3 }; u.worker.current_task = WorkerTaskType::gathering_wood; u.worker.task_target = { 1, 0 }; u.worker.task_progress = 25; u.worker.task_generation = 8;
+        u.worker.carried_resources = { 100, 25, 3 }; u.worker.current_task = WorkerTaskType::gathering_wood; u.worker.task_target = { 1, 0 }; u.worker.task_generation = 8;
         m.units.push_back(u);
         BuildingData b; b.object_id = 18; b.type = BuildingType::laboratory; b.is_player = true; b.position = { 1, 0 }; b.health = 900; b.maximum_health = 1000; b.armor = 9; b.state = BuildingState::active; b.level = 2;
         m.map.cells[1].building_id = 18;
@@ -50,6 +62,89 @@ namespace
         m.map.width = 1; m.map.height = 1;
         CellData cell; cell.position = { 0, 0 }; cell.terrain.position = cell.position;
         m.map.cells.push_back(cell);
+        return m;
+    }
+
+    GameMemento make_restore_fixture()
+    {
+        GameMemento m;
+        m.map.width = 5; m.map.height = 5;
+        for (std::int16_t y = 0; y < 5; ++y)
+            for (std::int16_t x = 0; x < 5; ++x)
+            {
+                CellData cell; cell.position = { x, y }; cell.terrain.position = cell.position;
+                if (x == 0 && y == 4) cell.terrain.type = TerrainTypeData::forest;
+                if (x == 1 && y == 4) cell.terrain.type = TerrainTypeData::rock;
+                if (x == 2 && y == 4) cell.terrain.type = TerrainTypeData::swamp;
+                if (x == 1 && y == 0) { cell.has_neutral_object = true; cell.neutral_object = { NeutralObjectTypeData::training_camp, cell.position, true }; }
+                if (x == 1 && y == 1) { cell.has_neutral_object = true; cell.neutral_object = { NeutralObjectTypeData::trap, cell.position, true }; }
+                if (x == 1 && y == 3) { cell.has_neutral_object = true; cell.neutral_object = { NeutralObjectTypeData::treasure_chest, cell.position, true }; }
+                if (x == 2 && y == 3) { cell.has_neutral_object = true; cell.neutral_object = { NeutralObjectTypeData::power_fountain, cell.position, true }; }
+                m.map.cells.push_back(cell);
+            }
+        const auto place_unit = [&](std::int32_t id, UnitType type, PositionData p)
+        {
+            UnitData u; u.object_id = id; u.type = type; u.is_player = true; u.position = p;
+            u.health = 90; u.maximum_health = 120; u.armor = 7; u.attack = 21; u.range = 2; u.speed = 2;
+            if (type == UnitType::worker) u.worker.carried_resources = { 100, 25, 3 };
+            if (type == UnitType::spy) u.spy.stolen_resources = { 100, 12, 4 };
+            const std::size_t index = static_cast<std::size_t>(p.y) * 5 + p.x;
+            m.map.cells[index].unit_id = id;
+            m.units.push_back(u);
+        };
+        place_unit(100, UnitType::worker, { 0, 0 });
+        place_unit(101, UnitType::bruiser, { 0, 2 });
+        place_unit(102, UnitType::samurai, { 1, 2 });
+        place_unit(103, UnitType::soldier, { 2, 2 });
+        place_unit(104, UnitType::healer, { 3, 2 });
+        place_unit(105, UnitType::cannoneer, { 4, 2 });
+        place_unit(106, UnitType::spy, { 0, 3 });
+        m.units.front().worker.current_task = WorkerTaskType::gathering_wood;
+        m.units.front().worker.task_target = { 4, 3 };
+        m.units.front().worker.task_generation = 8;
+
+        const auto place_building = [&](BuildingData b)
+        {
+            m.map.cells[static_cast<std::size_t>(b.position.y) * 5 + b.position.x].building_id = b.object_id;
+            m.buildings.push_back(std::move(b));
+        };
+        BuildingData player; player.object_id = 1; player.type = BuildingType::base; player.is_player = true;
+        player.position = { 0, 1 }; player.health = 1800; player.maximum_health = 2000; player.armor = 15;
+        player.state = BuildingState::active; player.level = 1;
+        player.base.storage = { 2000, 300, 150 }; player.base.capacity_per_level = 300;
+        player.base.health_upgrade_bonus = 200; player.base.armor_upgrade_bonus = 5;
+        player.base.max_buildings = 10; player.base.max_units = 10; player.base.buildings_per_level = 2; player.base.units_per_level = 3;
+        player.base.current_units = 7; player.base.current_buildings = 4;
+        player.base.registered_unit_ids = { 100, 101, 102, 103, 104, 105, 106 };
+        player.base.registered_building_ids = { 3, 4, 5, 6 }; player.base.warehouse_ids = { 5 };
+        place_building(player);
+
+        BuildingData enemy = player; enemy.object_id = 2; enemy.is_player = false; enemy.position = { 4, 4 };
+        enemy.base.current_units = 0; enemy.base.current_buildings = 0;
+        enemy.base.registered_unit_ids.clear(); enemy.base.registered_building_ids.clear(); enemy.base.warehouse_ids.clear();
+        place_building(enemy);
+
+        BuildingData lab; lab.object_id = 3; lab.type = BuildingType::laboratory; lab.is_player = true;
+        lab.position = { 4, 0 }; lab.health = 950; lab.maximum_health = 1000; lab.armor = 9;
+        lab.state = BuildingState::active; lab.level = 3;
+        lab.laboratory = { 20, 5, true, true, true, ResearchType::unlock_samurai, true, 12, 30, 7 };
+        place_building(lab);
+        BuildingData barracks; barracks.object_id = 4; barracks.type = BuildingType::barracks; barracks.is_player = true;
+        barracks.position = { 2, 1 }; barracks.health = 600; barracks.maximum_health = 1300; barracks.armor = 10;
+        barracks.state = BuildingState::under_construction; barracks.construction_progress = 3; barracks.construction_required = 10;
+        barracks.barracks = { 200, 5 }; place_building(barracks);
+        BuildingData warehouse; warehouse.object_id = 5; warehouse.type = BuildingType::warehouse; warehouse.is_player = true;
+        warehouse.position = { 3, 1 }; warehouse.health = 1000; warehouse.maximum_health = 1000; warehouse.armor = 5;
+        warehouse.state = BuildingState::active; warehouse.level = 1; warehouse.warehouse = { { 1200, 100, 200 }, 300, 200, 5 };
+        place_building(warehouse);
+        BuildingData hospital; hospital.object_id = 6; hospital.type = BuildingType::hospital; hospital.is_player = true;
+        hospital.position = { 4, 1 }; hospital.health = 1200; hospital.maximum_health = 1200; hospital.armor = 5;
+        hospital.state = BuildingState::active; hospital.level = 1; hospital.hospital = { 30, 30, 200, 5 };
+        place_building(hospital);
+
+        MovementTaskData movement; movement.unit_id = 100; movement.requested_target = { 3, 0 };
+        movement.reachable_target = { 3, 0 }; movement.route = { { 1, 0 }, { 2, 0 }, { 3, 0 } }; movement.generation = 9;
+        m.progress = { 200, 1, 2, { movement }, { { 100, 9 }, { 106, 4 } } };
         return m;
     }
 
@@ -222,6 +317,82 @@ int run_game_memento_tests()
             std::vector<std::uint8_t> replaced_bytes((std::istreambuf_iterator<char>(replaced)), {});
             replaced.close();
             require(GameMementoCodec::decode_file(replaced_bytes.data(), replaced_bytes.size()).units.empty(), "Existing file was not replaced");
+        });
+        run_case("transactional restoration of empty world", [] {
+            Game game(3, 3);
+            const GameMemento empty = make_empty_world();
+            game.restore_memento(empty);
+            require(GameMementoCodec::encode_payload(game.create_memento()) ==
+                GameMementoCodec::encode_payload(empty), "Empty world restoration differs from DTO");
+        });
+        run_case("restores dynamic types, processes, links, IDs, and round-trip state", [] {
+            const GameMemento source = make_restore_fixture();
+            Game first(2, 2);
+            first.restore_memento(source);
+            const GameMemento after_first = first.create_memento();
+            require(GameMementoCodec::encode_payload(after_first) ==
+                GameMementoCodec::encode_payload(source), "Restored snapshot differs from source DTO");
+            require(dynamic_cast<Worker*>(first.get_unit(100).get()) != nullptr &&
+                dynamic_cast<Bruiser*>(first.get_unit(101).get()) != nullptr &&
+                dynamic_cast<Samurai*>(first.get_unit(102).get()) != nullptr &&
+                dynamic_cast<Soldier*>(first.get_unit(103).get()) != nullptr &&
+                dynamic_cast<Healer*>(first.get_unit(104).get()) != nullptr &&
+                dynamic_cast<Cannoneer*>(first.get_unit(105).get()) != nullptr &&
+                dynamic_cast<Spy*>(first.get_unit(106).get()) != nullptr,
+                "A unit was restored with the wrong concrete type");
+            require(dynamic_cast<Laboratory*>(first.get_building(3).get()) != nullptr &&
+                dynamic_cast<Barracks*>(first.get_building(4).get()) != nullptr &&
+                dynamic_cast<Warehouse*>(first.get_building(5).get()) != nullptr &&
+                dynamic_cast<Hospital*>(first.get_building(6).get()) != nullptr,
+                "A building was restored with the wrong concrete type");
+            const Field& restored_field = first.get_field();
+            require(restored_field.get_cell(COORD{ 0, 4 })->get_terrain().is_present() &&
+                restored_field.get_cell(COORD{ 1, 4 })->get_terrain().is_present() &&
+                restored_field.get_cell(COORD{ 2, 4 })->get_terrain().is_present(),
+                "Terrain was not restored");
+
+            Game second(1, 1);
+            second.restore_memento(after_first);
+            require(GameMementoCodec::encode_payload(second.create_memento()) ==
+                GameMementoCodec::encode_payload(after_first), "Two-step world round-trip differs");
+            const int new_id = second.create_unit(3, UnitType::samurai, COORD{ 1, 4 });
+            require(new_id == 200 && second.get_unit(new_id) != nullptr,
+                "Object ID sequence was not restored for new entities");
+        });
+        run_case("failed restoration leaves the existing world unchanged", [] {
+            Game game(2, 2);
+            game.restore_memento(make_restore_fixture());
+            const auto before = GameMementoCodec::encode_payload(game.create_memento());
+            const auto verify_unchanged = [&] {
+                require(GameMementoCodec::encode_payload(game.create_memento()) == before,
+                    "Failed restoration modified the existing world");
+            };
+
+            GameMemento invalid = make_restore_fixture();
+            invalid.units[1].object_id = invalid.units[0].object_id;
+            expect_throw([&] { game.restore_memento(invalid); }, "Duplicate ID restoration succeeded"); verify_unchanged();
+
+            invalid = make_restore_fixture();
+            invalid.map.cells[1].unit_id = 101;
+            expect_throw([&] { game.restore_memento(invalid); }, "Cell and unit registry mismatch was accepted"); verify_unchanged();
+
+            invalid = make_restore_fixture();
+            invalid.buildings[0].base.warehouse_ids = { 3 };
+            expect_throw([&] { game.restore_memento(invalid); }, "Invalid warehouse reference was accepted"); verify_unchanged();
+
+            invalid = make_restore_fixture();
+            invalid.map.cells[0].building_id = 1;
+            expect_throw([&] { game.restore_memento(invalid); }, "Conflicting cell placement was accepted"); verify_unchanged();
+
+            invalid = make_restore_fixture();
+            invalid.units[1].type = static_cast<UnitType>(99);
+            expect_throw([&] { game.restore_memento(invalid); }, "Unknown dynamic unit type was accepted"); verify_unchanged();
+
+            invalid = make_restore_fixture();
+            auto& movement = invalid.progress.movement_tasks.front();
+            movement.requested_target = { 3, 1 }; movement.reachable_target = { 3, 1 };
+            movement.route.push_back({ 3, 1 });
+            expect_throw([&] { game.restore_memento(invalid); }, "Blocked active movement was accepted"); verify_unchanged();
         });
         return 0;
     }

@@ -51,8 +51,12 @@ namespace
         std::unordered_map<std::int32_t, const BuildingData*> buildings;
         std::unordered_set<std::int32_t> object_ids;
         std::int32_t maximum_id = 0;
+        std::unordered_set<std::uint64_t> worker_process_targets;
         for (const UnitData& unit : m.units)
         {
+            if (static_cast<int>(unit.type) < 0 || static_cast<int>(unit.type) > static_cast<int>(UnitType::spy) ||
+                static_cast<int>(unit.worker.current_task) < 0 || static_cast<int>(unit.worker.current_task) > static_cast<int>(WorkerTaskType::upgrading))
+                throw std::runtime_error("Invalid unit or worker task type");
             if (unit.object_id <= 0 || !object_ids.insert(unit.object_id).second)
                 throw std::runtime_error("Unit IDs must be positive and unique");
             maximum_id = (std::max)(maximum_id, unit.object_id);
@@ -69,19 +73,35 @@ namespace
                     throw std::runtime_error("Worker task coordinate is outside the map");
                 if (unit.worker.current_task == WorkerTaskType::upgrading && unit.worker.required_progress <= 0)
                     throw std::runtime_error("Invalid worker upgrade progress");
+                if ((unit.worker.current_task == WorkerTaskType::building ||
+                    unit.worker.current_task == WorkerTaskType::gathering_wood ||
+                    unit.worker.current_task == WorkerTaskType::gathering_stone) &&
+                    (unit.worker.task_progress != 0 || unit.worker.required_progress != 0))
+                    throw std::runtime_error("Worker task contains progress not used by that task type");
                 if (unit.worker.current_task == WorkerTaskType::none &&
                     (unit.worker.task_progress != 0 || unit.worker.required_progress != 0))
                     throw std::runtime_error("Idle worker has task progress");
             }
-            else if (unit.worker.current_task != WorkerTaskType::none || unit.worker.task_progress != 0 || unit.worker.required_progress != 0)
+            else if (unit.worker.current_task != WorkerTaskType::none || unit.worker.task_progress != 0 || unit.worker.required_progress != 0 ||
+                unit.worker.task_generation != 0 || unit.worker.carried_resources.capacity != 0 ||
+                unit.worker.carried_resources.wood_amount != 0 || unit.worker.carried_resources.stone_amount != 0 ||
+                unit.worker.task_target.x != 0 || unit.worker.task_target.y != 0)
                 throw std::runtime_error("Non-worker contains worker task state");
             if (unit.type == UnitType::spy && unit.spy.stolen_resources.capacity != 100)
                 throw std::runtime_error("Invalid spy resource capacity");
+            if (unit.type != UnitType::spy && (unit.spy.stolen_resources.capacity != 0 ||
+                unit.spy.stolen_resources.wood_amount != 0 || unit.spy.stolen_resources.stone_amount != 0))
+                throw std::runtime_error("Non-spy contains stolen resources");
             units.emplace(unit.object_id, &unit);
         }
 
         for (const BuildingData& building : m.buildings)
         {
+            if (static_cast<int>(building.type) < 0 || static_cast<int>(building.type) > static_cast<int>(BuildingType::hospital) ||
+                static_cast<int>(building.state) < 0 || static_cast<int>(building.state) > static_cast<int>(BuildingState::destroyed) ||
+                static_cast<int>(building.laboratory.current_research) < 0 ||
+                static_cast<int>(building.laboratory.current_research) > static_cast<int>(ResearchType::unlock_samurai))
+                throw std::runtime_error("Invalid building, state, or research type");
             if (building.object_id <= 0 || !object_ids.insert(building.object_id).second)
                 throw std::runtime_error("Building IDs must be positive and unique");
             maximum_id = (std::max)(maximum_id, building.object_id);
@@ -147,6 +167,9 @@ namespace
         std::unordered_set<std::int32_t> placed_buildings;
         for (const CellData& cell : m.map.cells)
         {
+            if (static_cast<int>(cell.terrain.type) < 0 || static_cast<int>(cell.terrain.type) > static_cast<int>(TerrainTypeData::swamp) ||
+                static_cast<int>(cell.neutral_object.type) < 0 || static_cast<int>(cell.neutral_object.type) > static_cast<int>(NeutralObjectTypeData::power_fountain))
+                throw std::runtime_error("Invalid terrain or neutral object type");
             if (!inside(cell.position, m.map.width, m.map.height)) throw std::runtime_error("Cell coordinate is outside the map");
             const std::uint64_t key = static_cast<std::uint64_t>(cell.position.y) * m.map.width + cell.position.x;
             if (!seen_cells.insert(key).second) throw std::runtime_error("Duplicate map cell coordinate");
@@ -268,6 +291,11 @@ namespace
                     (unit.worker.current_task == WorkerTaskType::upgrading &&
                         (target->state != BuildingState::upgrading || target->upgrade_progress != unit.worker.task_progress || target->upgrade_required != unit.worker.required_progress)))
                     throw std::runtime_error("Worker task does not match its target building");
+                const std::uint64_t target_key =
+                    static_cast<std::uint64_t>(target->position.y) * static_cast<std::uint64_t>(m.map.width) +
+                    static_cast<std::uint64_t>(target->position.x);
+                if (!worker_process_targets.insert(target_key).second)
+                    throw std::runtime_error("Multiple workers reference the same active building process");
             }
         }
     }
@@ -440,6 +468,13 @@ std::vector<std::uint8_t> GameMementoCodec::encode_payload(const GameMemento& m)
     w.vector(m.progress.movement_generations, [&](const MovementGenerationData& g) { w.i32(g.unit_id); w.u64(g.generation); });
     if (w.bytes.size() > maximum_file_size - header_size) throw std::length_error("Payload exceeds maximum save file size");
     return std::move(w.bytes);
+}
+
+void GameMementoCodec::validate_structure(const GameMemento& memento)
+{
+    if (memento.schema_version != GameMemento::current_schema_version)
+        throw std::runtime_error("Unsupported GameMemento schema version");
+    validate_memento(memento);
 }
 
 GameMemento GameMementoCodec::decode_payload(const std::uint8_t* data, std::size_t size)

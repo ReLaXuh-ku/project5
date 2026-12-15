@@ -18,4 +18,5 @@ public:
     static GameMemento decode_payload(const std::uint8_t* data, std::size_t size);
     static std::vector<std::uint8_t> encode_file(const GameMemento& memento);
     static GameMemento decode_file(const std::uint8_t* data, std::size_t size);
+    static void validate_structure(const GameMemento& memento);
 };

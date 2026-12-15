@@ -6,6 +6,7 @@
 class Health
 {
 private:
+    friend class Game;
     int current_value;
     int maximum_value;
 
@@ -95,6 +96,7 @@ public:
 class Armor
 {
 private:
+    friend class Game;
     int value;
 
 public:
@@ -135,6 +137,7 @@ public:
 class Attack
 {
 private:
+    friend class Game;
     int value;
 
 public:
@@ -179,6 +182,7 @@ public:
 class AttackRange
 {
 private:
+    friend class Game;
     int value;
 
 public:
@@ -208,6 +212,7 @@ public:
 class Speed
 {
 private:
+    friend class Game;
     int value;
 
 public:

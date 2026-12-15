@@ -1,6 +1,8 @@
 #include "GameMediator.h"
 
 #include <algorithm>
+#include <stdexcept>
+#include <unordered_set>
 
 bool GameMediator::subscribe(
     const std::shared_ptr<Observer>& observer
@@ -102,4 +104,34 @@ void GameMediator::remove_expired_observers()
         ),
         observers.end()
     );
+}
+
+void GameMediator::replace_observers(
+    const std::vector<const Observer*>& removed,
+    const std::vector<std::shared_ptr<Observer>>& added
+)
+{
+    std::lock_guard<std::mutex> lock(observers_mutex);
+    std::unordered_set<const Observer*> removed_set(removed.begin(), removed.end());
+    std::unordered_set<const Observer*> seen;
+    std::vector<std::weak_ptr<Observer>> replacement;
+    replacement.reserve(observers.size() + added.size());
+
+    for (const auto& weak_observer : observers)
+    {
+        const std::shared_ptr<Observer> observer = weak_observer.lock();
+        if (observer == nullptr || removed_set.count(observer.get()) != 0 ||
+            !seen.insert(observer.get()).second)
+            continue;
+        replacement.push_back(observer);
+    }
+
+    for (const auto& observer : added)
+    {
+        if (observer == nullptr || !seen.insert(observer.get()).second)
+            throw std::invalid_argument("Observer replacement contains a null or duplicate observer");
+        replacement.push_back(observer);
+    }
+
+    observers.swap(replacement);
 }

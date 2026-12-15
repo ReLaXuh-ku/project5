@@ -1,4 +1,5 @@
 #include "Game.h"
+#include "GameMementoCodec.h"
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,11 @@
 #include "UnitFactories.h"
 #include "Warehouse.h"
 #include "Worker.h"
+#include "Bruiser.h"
+#include "Soldier.h"
+#include "Healer.h"
+#include "Cannoneer.h"
+#include "Samurai.h"
 
 #include <stdexcept>
 
@@ -357,6 +363,282 @@ GameMemento Game::create_memento() const
     std::sort(result.progress.movement_generations.begin(), result.progress.movement_generations.end(),
         [](const MovementGenerationData& a, const MovementGenerationData& b) { return a.unit_id < b.unit_id; });
     return result;
+}
+
+void Game::restore_memento(const GameMemento& memento)
+{
+    GameMementoCodec::validate_structure(memento);
+
+    const auto to_coord = [](const PositionData& position)
+    {
+        return COORD{ position.x, position.y };
+    };
+    const auto restore_storage = [](ResourceStorage& destination,
+        const ResourceStorageData& source)
+    {
+        destination.capacity = source.capacity;
+        destination.wood_amount = source.wood_amount;
+        destination.stone_amount = source.stone_amount;
+    };
+    const auto restore_health_armor = [](Health& health, Armor& armor,
+        int current, int maximum, int armor_value)
+    {
+        health.current_value = current;
+        health.maximum_value = maximum;
+        armor.value = armor_value;
+    };
+
+    Field staged_field(memento.map.width, memento.map.height);
+    std::unordered_map<int, std::shared_ptr<Unit>> staged_units;
+    std::unordered_map<int, std::shared_ptr<Building>> staged_buildings;
+    std::unordered_map<int, std::weak_ptr<Unit>> staged_unit_registry;
+    std::unordered_map<int, std::weak_ptr<Building>> staged_building_registry;
+    std::array<std::shared_ptr<Base>, 2> staged_bases{};
+    std::unordered_map<int, MovementTask> staged_movement_tasks;
+    std::unordered_map<int, std::uint64_t> staged_movement_generations;
+
+    staged_units.reserve(memento.units.size());
+    staged_buildings.reserve(memento.buildings.size());
+    staged_unit_registry.reserve(memento.units.size());
+    staged_building_registry.reserve(memento.buildings.size());
+    staged_movement_tasks.reserve(memento.progress.movement_tasks.size());
+    staged_movement_generations.reserve(memento.progress.movement_generations.size());
+
+    for (const CellData& cell_data : memento.map.cells)
+    {
+        const COORD position = to_coord(cell_data.position);
+        std::unique_ptr<Terrain> terrain;
+        switch (cell_data.terrain.type)
+        {
+        case TerrainTypeData::none: break;
+        case TerrainTypeData::forest: terrain = std::make_unique<Forest>(position); break;
+        case TerrainTypeData::rock: terrain = std::make_unique<Rock>(position); break;
+        case TerrainTypeData::swamp: terrain = std::make_unique<Swamp>(position); break;
+        default: throw std::runtime_error("Unsupported terrain type while restoring GameMemento");
+        }
+        staged_field.get_cell(position)->set_terrain(std::move(terrain));
+    }
+
+    for (const UnitData& data : memento.units)
+    {
+        const COORD position = to_coord(data.position);
+        UnitFactory* factory = get_unit_factory(data.type);
+        if (factory == nullptr)
+            throw std::runtime_error("No unit factory for saved unit type");
+        std::shared_ptr<Unit> unit = factory->create_unit(
+            mediator, position, data.is_player, PlayerUpgrades{});
+        if (unit == nullptr || unit->type != data.type)
+            throw std::runtime_error("Unit factory produced an unexpected dynamic type");
+
+        unit->object_id = data.object_id;
+        unit->position = position;
+        restore_health_armor(unit->health, unit->armor,
+            data.health, data.maximum_health, data.armor);
+        unit->attack.value = data.attack;
+        unit->range.value = data.range;
+        unit->speed.value = data.speed;
+        unit->is_player = data.is_player;
+        unit->death_logged = data.death_logged;
+        unit->death_notified = data.death_notified;
+        unit->terrain_armor_bonus = 0;
+
+        if (auto worker = std::dynamic_pointer_cast<Worker>(unit))
+        {
+            restore_storage(worker->carried_resources, data.worker.carried_resources);
+            worker->current_task = data.worker.current_task;
+            worker->task_target = to_coord(data.worker.task_target);
+            worker->task_progress = data.worker.task_progress;
+            worker->required_progress = data.worker.required_progress;
+            worker->task_generation = data.worker.task_generation;
+        }
+        else if (data.type == UnitType::worker)
+            throw std::runtime_error("Worker factory returned the wrong dynamic type");
+
+        if (auto spy = std::dynamic_pointer_cast<Spy>(unit))
+            restore_storage(spy->stolen_resources, data.spy.stolen_resources);
+        else if (data.type == UnitType::spy)
+            throw std::runtime_error("Spy factory returned the wrong dynamic type");
+
+        staged_units.emplace(data.object_id, std::move(unit));
+    }
+
+    for (const BuildingData& data : memento.buildings)
+    {
+        const COORD position = to_coord(data.position);
+        std::shared_ptr<Building> building;
+        if (data.type == BuildingType::base)
+        {
+            const BaseData& base_data = data.base;
+            auto base = std::make_shared<Base>(mediator, position,
+                data.maximum_health, data.armor, data.level, data.state,
+                base_data.storage.capacity, base_data.capacity_per_level,
+                base_data.health_upgrade_bonus, base_data.armor_upgrade_bonus,
+                base_data.max_buildings, base_data.max_units,
+                base_data.buildings_per_level, base_data.units_per_level,
+                base_data.current_units, data.is_player);
+            restore_storage(base->storage, base_data.storage);
+            base->max_buildings = base_data.max_buildings;
+            base->max_units = base_data.max_units;
+            base->current_buildings = base_data.current_buildings;
+            base->current_units = base_data.current_units;
+            base->registered_unit_ids.insert(base_data.registered_unit_ids.begin(),
+                base_data.registered_unit_ids.end());
+            base->registered_building_ids.insert(base_data.registered_building_ids.begin(),
+                base_data.registered_building_ids.end());
+            building = std::move(base);
+        }
+        else
+        {
+            BuildingFactory* factory = get_building_factory(data.type);
+            if (factory == nullptr)
+                throw std::runtime_error("No building factory for saved building type");
+            building = factory->create_building(mediator, position, data.is_player);
+        }
+        if (building == nullptr || building->type != data.type)
+            throw std::runtime_error("Building factory produced an unexpected dynamic type");
+
+        building->object_id = data.object_id;
+        building->position = position;
+        restore_health_armor(building->health, building->armor,
+            data.health, data.maximum_health, data.armor);
+        building->is_player = data.is_player;
+        building->state = data.state;
+        building->level = data.level;
+        building->construction_progress = data.construction_progress;
+        building->construction_required = data.construction_required;
+        building->upgrade_progress = data.upgrade_progress;
+        building->upgrade_required = data.upgrade_required;
+
+        if (auto barracks = std::dynamic_pointer_cast<Barracks>(building))
+        {
+            barracks->health_upgrade_bonus = data.barracks.health_upgrade_bonus;
+            barracks->armor_upgrade_bonus = data.barracks.armor_upgrade_bonus;
+        }
+        else if (auto warehouse = std::dynamic_pointer_cast<Warehouse>(building))
+        {
+            restore_storage(warehouse->storage, data.warehouse.storage);
+            warehouse->capacity_per_level = data.warehouse.capacity_per_level;
+            warehouse->health_upgrade_bonus = data.warehouse.health_upgrade_bonus;
+            warehouse->armor_upgrade_bonus = data.warehouse.armor_upgrade_bonus;
+        }
+        else if (auto hospital = std::dynamic_pointer_cast<Hospital>(building))
+        {
+            hospital->hospital_power = data.hospital.hospital_power;
+            hospital->hospital_power_upgrade_bonus = data.hospital.hospital_power_upgrade_bonus;
+            hospital->health_upgrade_bonus = data.hospital.health_upgrade_bonus;
+            hospital->armor_upgrade_bonus = data.hospital.armor_upgrade_bonus;
+        }
+        else if (auto laboratory = std::dynamic_pointer_cast<Laboratory>(building))
+        {
+            laboratory->health_upgrade_bonus = data.laboratory.health_upgrade_bonus;
+            laboratory->armor_upgrade_bonus = data.laboratory.armor_upgrade_bonus;
+            laboratory->health_upgrade_researched = data.laboratory.health_upgrade_researched;
+            laboratory->cannoneer_researched = data.laboratory.cannoneer_researched;
+            laboratory->samurai_researched = data.laboratory.samurai_researched;
+            laboratory->current_research = data.laboratory.current_research;
+            laboratory->research_in_progress = data.laboratory.research_in_progress;
+            laboratory->research_progress = data.laboratory.research_progress;
+            laboratory->research_required = data.laboratory.research_required;
+            laboratory->research_generation = data.laboratory.research_generation;
+        }
+        else if (data.type != BuildingType::base)
+            throw std::runtime_error("Building type has no matching concrete class");
+
+        staged_buildings.emplace(data.object_id, std::move(building));
+    }
+
+    for (const CellData& cell_data : memento.map.cells)
+    {
+        const COORD position = to_coord(cell_data.position);
+        if (cell_data.unit_id != 0 && !staged_field.place_unit(position, staged_units.at(cell_data.unit_id)))
+            throw std::runtime_error("Could not place restored unit on its saved cell");
+        if (cell_data.building_id != 0 && !staged_field.place_building(position, staged_buildings.at(cell_data.building_id)))
+            throw std::runtime_error("Could not place restored building on its saved cell");
+        if (cell_data.has_neutral_object)
+        {
+            std::unique_ptr<NeutralObject> object;
+            switch (cell_data.neutral_object.type)
+            {
+            case NeutralObjectTypeData::training_camp: object = std::make_unique<TrainingCamp>(position); break;
+            case NeutralObjectTypeData::trap: object = std::make_unique<Trap>(position); break;
+            case NeutralObjectTypeData::treasure_chest: object = std::make_unique<TreasureChest>(position); break;
+            case NeutralObjectTypeData::power_fountain: object = std::make_unique<PowerFountain>(position); break;
+            default: throw std::runtime_error("Unsupported neutral object type while restoring GameMemento");
+            }
+            if (object->active != cell_data.neutral_object.active ||
+                !staged_field.place_neutral_object(position, std::move(object)))
+                throw std::runtime_error("Could not restore neutral object state");
+        }
+    }
+
+    for (const BuildingData& data : memento.buildings)
+    {
+        if (data.type != BuildingType::base) continue;
+        auto base = std::dynamic_pointer_cast<Base>(staged_buildings.at(data.object_id));
+        if (!base) throw std::runtime_error("Base factory produced the wrong dynamic type");
+        staged_bases[side_index(data.is_player)] = base;
+        for (const int warehouse_id : data.base.warehouse_ids)
+        {
+            auto warehouse = std::dynamic_pointer_cast<Warehouse>(staged_buildings.at(warehouse_id));
+            if (!warehouse) throw std::runtime_error("Base warehouse reference has the wrong type");
+            base->add_warehouse(warehouse);
+        }
+    }
+    if ((memento.progress.player_base_id != 0 &&
+            (!staged_bases[side_index(true)] || staged_bases[side_index(true)]->object_id != memento.progress.player_base_id)) ||
+        (memento.progress.enemy_base_id != 0 &&
+            (!staged_bases[side_index(false)] || staged_bases[side_index(false)]->object_id != memento.progress.enemy_base_id)))
+        throw std::runtime_error("Restored base IDs do not match game progress");
+
+    for (const auto& entry : staged_units) staged_unit_registry.emplace(entry.first, entry.second);
+    for (const auto& entry : staged_buildings) staged_building_registry.emplace(entry.first, entry.second);
+
+    for (const MovementGenerationData& generation : memento.progress.movement_generations)
+        staged_movement_generations.emplace(generation.unit_id, generation.generation);
+    for (const MovementTaskData& data : memento.progress.movement_tasks)
+    {
+        const auto unit_it = staged_units.find(data.unit_id);
+        if (unit_it == staged_units.end())
+            throw std::runtime_error("Movement task references a missing unit");
+        MovementTask task;
+        task.requested_target = to_coord(data.requested_target);
+        task.reachable_target = to_coord(data.reachable_target);
+        task.next_step = static_cast<std::size_t>(data.next_step);
+        task.generation = data.generation;
+        task.route.reserve(data.route.size());
+        for (const PositionData& position : data.route) task.route.push_back(to_coord(position));
+        if (task.next_step >= task.route.size())
+            throw std::runtime_error("Active movement task has no remaining route");
+        COORD from = unit_it->second->position;
+        for (std::size_t i = task.next_step; i < task.route.size(); ++i)
+        {
+            const COORD to = task.route[i];
+            const FieldCell* from_cell = staged_field.get_cell(from);
+            const FieldCell* to_cell = staged_field.get_cell(to);
+            if (from_cell == nullptr || to_cell == nullptr ||
+                !from_cell->terrain.can_leave(*unit_it->second) ||
+                !to_cell->can_place_unit() || !to_cell->terrain.can_enter(*unit_it->second))
+                throw std::runtime_error("Saved movement route is blocked on the restored map");
+            from = to;
+        }
+        staged_movement_tasks.emplace(data.unit_id, std::move(task));
+    }
+
+    std::vector<const Observer*> old_base_observers;
+    for (const auto& base : bases) if (base) old_base_observers.push_back(base.get());
+    std::vector<std::shared_ptr<Observer>> new_base_observers;
+    for (const auto& base : staged_bases) if (base) new_base_observers.push_back(base);
+
+    // This is the only commit operation that can allocate; it has strong exception safety.
+    mediator.replace_observers(old_base_observers, new_base_observers);
+    static_assert(noexcept(field = std::move(staged_field)), "Field commit must be noexcept");
+    field = std::move(staged_field);
+    units.swap(staged_unit_registry);
+    buildings.swap(staged_building_registry);
+    bases.swap(staged_bases);
+    movement_tasks.swap(staged_movement_tasks);
+    movement_generations.swap(staged_movement_generations);
+    next_object_id = memento.progress.next_object_id;
 }
 
 std::size_t Game::side_index(bool is_player)
