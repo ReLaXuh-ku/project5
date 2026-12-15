@@ -3,6 +3,8 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <functional>
+#include <utility>
 
 #include "CommandChain.h"
 #include "CommandHistory.h"
@@ -11,6 +13,8 @@
 
 class Game;
 class GameEventLog;
+
+using SaveRequestHandler = std::function<void(std::string)>;
 
 class GameFacade
 {
@@ -33,7 +37,8 @@ public:
     bool execute_command(CommandRequest request, std::ostream& output,
         bool* state_changed = nullptr,
         bool* status_requested = nullptr,
-        bool* state_replaced = nullptr);
+        bool* state_replaced = nullptr,
+        const SaveRequestHandler& save_request_handler = {});
     void print_current_status(std::ostream& output) const;
 
     std::size_t get_history_size() const;

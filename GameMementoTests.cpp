@@ -164,6 +164,32 @@ namespace
         return m;
     }
 
+    GameMemento make_idle_restore_fixture()
+    {
+        GameMemento m = make_restore_fixture();
+        for (UnitData& unit : m.units)
+        {
+            if (unit.type == UnitType::worker)
+            {
+                unit.worker.current_task = WorkerTaskType::none;
+                unit.worker.task_target = {};
+                unit.worker.task_progress = 0;
+                unit.worker.required_progress = 0;
+            }
+        }
+        for (BuildingData& building : m.buildings)
+        {
+            if (building.type == BuildingType::laboratory)
+            {
+                building.laboratory.research_in_progress = false;
+                building.laboratory.research_progress = 0;
+                building.laboratory.research_required = 0;
+            }
+        }
+        m.progress.movement_tasks.clear();
+        return m;
+    }
+
     void require(bool condition, const char* message)
     {
         if (!condition) throw std::runtime_error(message);
@@ -643,6 +669,169 @@ int run_game_memento_tests()
                 require(GameMementoCodec::encode_payload(game.create_memento()) == before,
                     "Failed file load changed the existing game");
             }
+        });
+        run_case("save command supports quoted paths and does not redraw an idle game", [] {
+            const auto path = std::filesystem::temp_directory_path() /
+                (L"project5 save path with spaces " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code e; std::filesystem::remove(path, e); } } cleanup{ path };
+            const GameMemento expected = make_idle_restore_fixture();
+            Game game(2, 2); game.restore_memento(expected);
+            auto event_log = std::make_shared<GameEventLog>();
+            SignalBuffer output_capture; SignalBuffer log_capture;
+            {
+                StreamRedirect output_redirect(std::cout, &output_capture);
+                StreamRedirect log_redirect(std::clog, &log_capture);
+                ThreadSafeQueue<std::string> input_queue;
+                ThreadSafeQueue<CommandRequest> command_queue;
+                std::mutex output_mutex;
+                GameFacade facade(game, event_log);
+                GameThread game_thread(game, facade, event_log, command_queue,
+                    output_mutex, std::chrono::milliseconds(80));
+                CommandThread command_thread(input_queue, command_queue, facade,
+                    [&game_thread] { game_thread.notify_command_arrival(); });
+                game_thread.start(); command_thread.start();
+                require(input_queue.push("save \"" + path.string() + "\""), "Could not queue quoted save command");
+                if (!output_capture.wait_for_occurrences("Save completed: '" + path.string() + "'.", 1,
+                    std::chrono::seconds(5)))
+                {
+                    command_thread.stop(); game_thread.stop();
+                    throw std::runtime_error("Save callback did not report completion");
+                }
+                command_thread.stop(); game_thread.stop();
+            }
+            require(output_capture.occurrences("Field 5x5") == 0,
+                "Save command caused a state redraw with no active processes");
+            require(GameMementoCodec::encode_payload(GameLoader{}.load(path.string())) ==
+                GameMementoCodec::encode_payload(game.create_memento()),
+                "Saved state does not match the game at its tick boundary");
+            require(log_capture.occurrences("[save] Save completed") == 1,
+                "Save completion log was missing or duplicated");
+        });
+        run_case("repeated saves capture active processes and recover after a file error", [] {
+            const auto first_path = std::filesystem::temp_directory_path() /
+                (L"project5 active save one " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            const auto second_path = std::filesystem::temp_directory_path() /
+                (L"project5 active save two " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            const auto bad_path = std::filesystem::temp_directory_path() /
+                (L"project5 absent directory " + std::to_wstring(GetCurrentProcessId()) + L"\\save.gsv");
+            struct Cleanup { std::filesystem::path a, b; ~Cleanup() { std::error_code e; std::filesystem::remove(a, e); std::filesystem::remove(b, e); } } cleanup{ first_path, second_path };
+            Game game(2, 2); game.restore_memento(make_restore_fixture());
+            auto event_log = std::make_shared<GameEventLog>();
+            SignalBuffer output_capture; SignalBuffer log_capture;
+            {
+                StreamRedirect output_redirect(std::cout, &output_capture);
+                StreamRedirect log_redirect(std::clog, &log_capture);
+                ThreadSafeQueue<std::string> input_queue;
+                ThreadSafeQueue<CommandRequest> command_queue;
+                std::mutex output_mutex;
+                GameFacade facade(game, event_log);
+                GameThread game_thread(game, facade, event_log, command_queue,
+                    output_mutex, std::chrono::milliseconds(500));
+                CommandThread command_thread(input_queue, command_queue, facade,
+                    [&game_thread] { game_thread.notify_command_arrival(); });
+                game_thread.start(); command_thread.start();
+                require(input_queue.push("save \"" + first_path.string() + "\""), "Could not queue first active save");
+                require(input_queue.push("save \"" + bad_path.string() + "\""), "Could not queue failing save");
+                require(input_queue.push("save \"" + second_path.string() + "\""), "Could not queue second active save");
+                const bool second_saved = output_capture.wait_for_occurrences(
+                    "Save completed: '" + second_path.string() + "'.", 1, std::chrono::seconds(5));
+                const bool bad_save_reported = output_capture.wait_for_occurrences(
+                    "Save failed for '" + bad_path.string() + "':", 1, std::chrono::seconds(1));
+                if (!second_saved || !bad_save_reported)
+                {
+                    command_thread.stop(); game_thread.stop();
+                    throw std::runtime_error("Save batch did not report each result. Output: " + output_capture.snapshot());
+                }
+                command_thread.stop(); game_thread.stop();
+            }
+            const auto first = GameLoader{}.load(first_path.string());
+            const auto second = GameLoader{}.load(second_path.string());
+            require(GameMementoCodec::encode_payload(first) == GameMementoCodec::encode_payload(second),
+                "Save callbacks in one FIFO batch did not use the same consistent snapshot");
+            require(GameMementoCodec::encode_payload(second) ==
+                GameMementoCodec::encode_payload(game.create_memento()),
+                "Saving changed game state or captured the wrong tick boundary");
+            require(!second.progress.movement_tasks.empty(), "Movement was omitted from active save");
+            require(std::any_of(second.units.begin(), second.units.end(), [](const UnitData& unit)
+                { return unit.type == UnitType::worker && unit.worker.current_task != WorkerTaskType::none; }),
+                "Worker task was omitted from active save");
+            require(std::any_of(second.buildings.begin(), second.buildings.end(), [](const BuildingData& building)
+                { return building.laboratory.research_in_progress; }),
+                "Research was omitted from active save");
+            require(log_capture.occurrences("[save] Save completed") == 2 &&
+                log_capture.occurrences("[save] Save failed") == 1,
+                "Save success/error logs were duplicated or missing");
+        });
+        run_case("save followed by load round-trips and pending save completes on quit", [] {
+            const auto path = std::filesystem::temp_directory_path() /
+                (L"project5 save then load " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code e; std::filesystem::remove(path, e); } } cleanup{ path };
+            Game game(2, 2); game.restore_memento(make_idle_restore_fixture());
+            auto event_log = std::make_shared<GameEventLog>();
+            SignalBuffer output_capture; SignalBuffer log_capture;
+            {
+                StreamRedirect output_redirect(std::cout, &output_capture);
+                StreamRedirect log_redirect(std::clog, &log_capture);
+                ThreadSafeQueue<std::string> input_queue;
+                ThreadSafeQueue<CommandRequest> command_queue;
+                std::mutex output_mutex;
+                GameFacade facade(game, event_log);
+                GameThread game_thread(game, facade, event_log, command_queue,
+                    output_mutex, std::chrono::milliseconds(80));
+                CommandThread command_thread(input_queue, command_queue, facade,
+                    [&game_thread] { game_thread.notify_command_arrival(); });
+                game_thread.start(); command_thread.start();
+                require(input_queue.push("save \"" + path.string() + "\""), "Could not queue round-trip save");
+                if (!output_capture.wait_for_occurrences("Save completed: '" + path.string() + "'.", 1,
+                    std::chrono::seconds(5)))
+                {
+                    command_thread.stop(); game_thread.stop();
+                    throw std::runtime_error("Round-trip save did not complete");
+                }
+                require(input_queue.push("load \"" + path.string() + "\""), "Could not queue round-trip load");
+                if (!output_capture.wait_for_occurrences("Field 5x5", 1, std::chrono::seconds(5)))
+                {
+                    command_thread.stop(); game_thread.stop();
+                    throw std::runtime_error("Round-trip load did not complete");
+                }
+                command_thread.stop(); game_thread.stop();
+            }
+            require(GameMementoCodec::encode_payload(GameLoader{}.load(path.string())) ==
+                GameMementoCodec::encode_payload(game.create_memento()),
+                "save -> load did not restore the full saved state");
+        });
+        run_case("save callback completes when quit follows in the same FIFO batch", [] {
+            const auto path = std::filesystem::temp_directory_path() /
+                (L"project5 save before quit " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code e; std::filesystem::remove(path, e); } } cleanup{ path };
+            Game game(2, 2); game.restore_memento(make_idle_restore_fixture());
+            auto event_log = std::make_shared<GameEventLog>();
+            SignalBuffer output_capture; SignalBuffer log_capture;
+            {
+                StreamRedirect output_redirect(std::cout, &output_capture);
+                StreamRedirect log_redirect(std::clog, &log_capture);
+                ThreadSafeQueue<std::string> input_queue;
+                ThreadSafeQueue<CommandRequest> command_queue;
+                std::mutex output_mutex;
+                GameFacade facade(game, event_log);
+                GameThread game_thread(game, facade, event_log, command_queue,
+                    output_mutex, std::chrono::milliseconds(300));
+                CommandThread command_thread(input_queue, command_queue, facade,
+                    [&game_thread] { game_thread.notify_command_arrival(); });
+                game_thread.start(); command_thread.start();
+                require(input_queue.push("save \"" + path.string() + "\""), "Could not queue shutdown save");
+                require(input_queue.push("quit"), "Could not queue quit after save");
+                if (!output_capture.wait_for_occurrences("Save completed: '" + path.string() + "'.", 1,
+                    std::chrono::seconds(5)))
+                {
+                    command_thread.stop(); game_thread.stop();
+                    throw std::runtime_error("Pending save was dropped during quit");
+                }
+                command_thread.stop(); game_thread.stop();
+            }
+            require(GameMementoCodec::encode_payload(GameLoader{}.load(path.string())) ==
+                GameMementoCodec::encode_payload(game.create_memento()),
+                "Shutdown save did not contain the final consistent state");
         });
         return 0;
     }

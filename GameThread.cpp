@@ -6,12 +6,16 @@
 #include "GameFacade.h"
 #include "Laboratory.h"
 #include "LogErrorReporter.h"
+#include "GameSaver.h"
+#include "LogEvent.h"
 #include "Worker.h"
 
 #include <iostream>
 #include <cstdint>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -230,7 +234,10 @@ void GameThread::join()
 
 void GameThread::stop()
 {
-    stopping.store(true);
+    {
+        std::lock_guard<std::mutex> lock(snapshot_request_mutex);
+        stopping.store(true);
+    }
     tick_condition.notify_all();
     join();
 }
@@ -245,15 +252,127 @@ bool GameThread::was_initialized() const
     return initialization_succeeded.load();
 }
 
-void GameThread::request_memento(std::function<void(GameMemento)> callback)
+bool GameThread::request_memento(std::function<void(GameMemento)> callback,
+    std::function<void(const std::string&)> error_callback)
 {
     if (!callback)
-        return;
+        return false;
     {
         std::lock_guard<std::mutex> lock(snapshot_request_mutex);
-        snapshot_requests.push_back(std::move(callback));
+        if (stopping.load() || !initialization_succeeded.load()) return false;
+        snapshot_requests.push_back(MementoRequest{
+            std::move(callback), std::move(error_callback) });
     }
     tick_condition.notify_all();
+    return true;
+}
+
+bool GameThread::has_pending_memento_requests()
+{
+    std::lock_guard<std::mutex> lock(snapshot_request_mutex);
+    return !snapshot_requests.empty();
+}
+
+void GameThread::process_memento_requests()
+{
+    std::vector<MementoRequest> requests;
+    {
+        std::lock_guard<std::mutex> lock(snapshot_request_mutex);
+        requests.swap(snapshot_requests);
+    }
+    if (requests.empty()) return;
+
+    GameMemento memento;
+    try
+    {
+        memento = game.create_memento();
+    }
+    catch (const std::exception& error)
+    {
+        for (auto& request : requests)
+        {
+            try
+            {
+                if (request.error_callback) request.error_callback(error.what());
+                else report_log_error("GameThread snapshot", error.what());
+            }
+            catch (...) { report_log_error("GameThread snapshot error callback", "callback failed"); }
+        }
+        return;
+    }
+
+    for (auto& request : requests)
+    {
+        try
+        {
+            request.callback(memento);
+        }
+        catch (const std::exception& error)
+        {
+            try
+            {
+                if (request.error_callback) request.error_callback(error.what());
+                else report_log_error("GameThread snapshot callback", error.what());
+            }
+            catch (...) { report_log_error("GameThread snapshot error callback", "callback failed"); }
+        }
+        catch (...)
+        {
+            try
+            {
+                if (request.error_callback) request.error_callback("unexpected callback error");
+                else report_log_error("GameThread snapshot callback", "unexpected exception");
+            }
+            catch (...) { report_log_error("GameThread snapshot error callback", "callback failed"); }
+        }
+    }
+}
+
+void GameThread::schedule_save(std::string filename)
+{
+    const auto report_result = [this, filename](bool succeeded,
+        const std::string& detail)
+    {
+        const std::string message = succeeded
+            ? "Save completed: '" + filename + "'."
+            : "Save failed for '" + filename + "': " + detail;
+        try
+        {
+            game.get_log_mediator().notify(LogEvent(
+                succeeded ? LogLevel::info : LogLevel::error,
+                LogSource::save, message));
+        }
+        catch (const std::exception& error)
+        {
+            report_log_error("GameThread save logging", error.what());
+        }
+        std::lock_guard<std::mutex> output_lock(output_mutex);
+        std::cout << message << "\n> " << std::flush;
+    };
+
+    const bool accepted = request_memento(
+        [this, filename, report_result](GameMemento memento)
+        {
+            try
+            {
+                GameSaver{}.save(std::filesystem::path(filename), memento);
+                report_result(true, {});
+            }
+            catch (const std::exception& error)
+            {
+                report_result(false, error.what());
+            }
+            catch (...)
+            {
+                report_result(false, "unexpected file write error");
+            }
+        },
+        [report_result](const std::string& error)
+        {
+            report_result(false, "could not create game snapshot: " + error);
+        });
+    if (!accepted)
+        throw std::runtime_error("GameThread is stopping and cannot queue a save");
 }
 
 void GameThread::run()
@@ -325,7 +444,11 @@ void GameThread::run()
             std::lock_guard<std::mutex> output_lock(output_mutex);
             if (!facade.execute_command(
                 std::move(request), std::cout, &state_changed,
-                &status_requested, &state_replaced))
+                &status_requested, &state_replaced,
+                [this](std::string filename)
+                {
+                    schedule_save(std::move(filename));
+                }))
             {
                 stopping.store(true);
                 continue_running = false;
@@ -333,40 +456,14 @@ void GameThread::run()
             }
         }
 
-        if (continue_running && !stopping.load())
+        if (!state_replaced && ((continue_running && !stopping.load()) ||
+            has_pending_memento_requests()))
         {
-            if (!state_replaced)
-            {
-                notifications = process_timer_tick(
-                    game, worker_snapshot, research_snapshot, movement_snapshot,
-                    state_changed);
-            }
-
-            std::vector<std::function<void(GameMemento)>> requests_to_snapshot;
-            {
-                std::lock_guard<std::mutex> lock(snapshot_request_mutex);
-                requests_to_snapshot.swap(snapshot_requests);
-            }
-            if (!requests_to_snapshot.empty())
-            {
-                GameMemento memento = game.create_memento();
-                for (auto& callback : requests_to_snapshot)
-                {
-                    try
-                    {
-                        callback(memento);
-                    }
-                    catch (const std::exception& error)
-                    {
-                        report_log_error("GameThread snapshot callback", error.what());
-                    }
-                    catch (...)
-                    {
-                        report_log_error("GameThread snapshot callback", "unexpected exception");
-                    }
-                }
-            }
+            notifications = process_timer_tick(
+                game, worker_snapshot, research_snapshot, movement_snapshot,
+                state_changed);
         }
+        process_memento_requests();
 
         if (status_requested ||
             (continue_running && state_changed && !stopping.load()))
@@ -402,6 +499,7 @@ void GameThread::run()
         tick_lock.lock();
         next_tick = std::chrono::steady_clock::now() + tick_interval;
     }
+    process_memento_requests();
     }
     catch (const std::exception& error)
     {
@@ -415,4 +513,5 @@ void GameThread::run()
         command_queue.close();
         stopping.store(true);
     }
+    process_memento_requests();
 }

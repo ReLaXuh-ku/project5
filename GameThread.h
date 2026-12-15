@@ -10,6 +10,7 @@
 #include <thread>
 #include <memory>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "GameMemento.h"
@@ -21,6 +22,12 @@ class GameEventLog;
 class GameThread
 {
 private:
+    struct MementoRequest
+    {
+        std::function<void(GameMemento)> callback;
+        std::function<void(const std::string&)> error_callback;
+    };
+
     Game& game;
     GameFacade& facade;
     std::shared_ptr<GameEventLog> event_log;
@@ -34,9 +41,12 @@ private:
     std::atomic<bool> initialization_succeeded;
     std::thread worker;
     std::mutex snapshot_request_mutex;
-    std::vector<std::function<void(GameMemento)>> snapshot_requests;
+    std::vector<MementoRequest> snapshot_requests;
 
     void run();
+    bool has_pending_memento_requests();
+    void process_memento_requests();
+    void schedule_save(std::string filename);
 
 public:
     GameThread(Game& game, GameFacade& facade,
@@ -56,5 +66,6 @@ public:
     bool was_initialized() const;
 
     // The callback runs on GameThread after the next completed command/tick boundary.
-    void request_memento(std::function<void(GameMemento)> callback);
+    bool request_memento(std::function<void(GameMemento)> callback,
+        std::function<void(const std::string&)> error_callback = {});
 };

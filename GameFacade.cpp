@@ -23,6 +23,7 @@
 #include "Loggers.h"
 #include "LogFormatters.h"
 #include "LoadCommand.h"
+#include "SaveCommand.h"
 
 namespace
 {
@@ -132,6 +133,7 @@ void GameFacade::print_help(std::ostream& output) const
     output << "Commands:\n"
         << "  help | status | log | quit\n"
         << "  load <filename>\n"
+        << "  save <filename>\n"
         << "  log-format <text|json|csv> | log-sink <console|file|null>\n"
         << "  move <unit_id> <x> <y>\n"
         << "  attack <attacker_id> <target_id>\n"
@@ -427,6 +429,10 @@ CommandRequest GameFacade::prepare_command(const std::string& line) const
         {
             request.error_message = "Usage: load <filename>";
         }
+        else if (arguments[0] == "save")
+        {
+            request.error_message = "Usage: save <filename>";
+        }
         else
         {
             request.error_message = "Unknown command or invalid arguments. Type 'help'.";
@@ -442,7 +448,8 @@ bool GameFacade::execute_command(
     std::ostream& output,
     bool* state_changed,
     bool* status_requested,
-    bool* state_replaced)
+    bool* state_replaced,
+    const SaveRequestHandler& save_request_handler)
 {
     if (request.type == CommandRequestType::quit)
     {
@@ -545,6 +552,26 @@ bool GameFacade::execute_command(
     if (!command)
     {
         output << "Action rejected by game rules.\n";
+        return true;
+    }
+    if (const auto save_command = dynamic_cast<const SaveCommand*>(command.get()))
+    {
+        if (!save_request_handler)
+        {
+            output << "Save failed: GameThread snapshot service is unavailable.\n";
+            return true;
+        }
+        try
+        {
+            save_request_handler(save_command->get_filename());
+            output << "Save requested for '" << save_command->get_filename() << "'.\n";
+        }
+        catch (const std::exception& error)
+        {
+            output << "Save failed: " << error.what() << '\n';
+            game.get_log_mediator().notify(LogEvent(LogLevel::error, LogSource::save,
+                "Could not queue save '" + save_command->get_filename() + "': " + error.what()));
+        }
         return true;
     }
     if (!command->execute())

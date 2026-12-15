@@ -12,6 +12,7 @@ const char* source_name(LogSource source)
     switch (source) { case LogSource::user: return "user"; case LogSource::unit: return "unit";
     case LogSource::building: return "building"; case LogSource::combat: return "combat";
     case LogSource::environment: return "environment"; case LogSource::load: return "load";
+    case LogSource::save: return "save";
     default: return "system"; }
 }
 std::string time_string(const LogEvent& event)

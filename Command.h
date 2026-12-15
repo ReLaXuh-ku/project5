@@ -2,6 +2,7 @@
 
 #include "LogEvent.h"
 
+
 class Command {
 public:
     virtual ~Command() = default;

@@ -73,9 +73,7 @@ namespace
                     throw std::runtime_error("Worker task coordinate is outside the map");
                 if (unit.worker.current_task == WorkerTaskType::upgrading && unit.worker.required_progress <= 0)
                     throw std::runtime_error("Invalid worker upgrade progress");
-                if ((unit.worker.current_task == WorkerTaskType::building ||
-                    unit.worker.current_task == WorkerTaskType::gathering_wood ||
-                    unit.worker.current_task == WorkerTaskType::gathering_stone) &&
+                if (unit.worker.current_task == WorkerTaskType::building &&
                     (unit.worker.task_progress != 0 || unit.worker.required_progress != 0))
                     throw std::runtime_error("Worker task contains progress not used by that task type");
                 if (unit.worker.current_task == WorkerTaskType::none &&

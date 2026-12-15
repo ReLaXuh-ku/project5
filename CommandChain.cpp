@@ -16,6 +16,7 @@
 #include "MoveUnitCommand.h"
 #include "LoadCommand.h"
 #include "ResearchCommand.h"
+#include "SaveCommand.h"
 #include "ResourceType.h"
 #include "PowerFountain.h"
 #include "TrainingCamp.h"
@@ -168,6 +169,11 @@ CommandChain::CommandChain()
     add_handler("load", [](Game& game, const auto& args) -> std::unique_ptr<Command> {
         if (args.size() != 2 || args[1].empty()) return nullptr;
         return std::make_unique<LoadCommand>(game, args[1]);
+    });
+
+    add_handler("save", [](Game&, const auto& args) -> std::unique_ptr<Command> {
+        if (args.size() != 2 || args[1].empty()) return nullptr;
+        return std::make_unique<SaveCommand>(args[1]);
     });
 
     add_handler("attack", [](Game& game, const auto& args) -> std::unique_ptr<Command> {
