@@ -11,9 +11,12 @@
 #include "GameThread.h"
 #include "InputThread.h"
 #include "ThreadSafeQueue.h"
+#include "GameMementoTests.h"
 
-int main()
+int main(int argc, char* argv[])
 {
+    if (argc == 2 && std::string(argv[1]) == "--serialization-tests")
+        return run_game_memento_tests();
     Game game;
     std::shared_ptr<GameEventLog> event_log =
         std::make_shared<GameEventLog>();

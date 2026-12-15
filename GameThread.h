@@ -9,6 +9,10 @@
 #include <mutex>
 #include <thread>
 #include <memory>
+#include <functional>
+#include <vector>
+
+#include "GameMemento.h"
 
 class Game;
 class GameFacade;
@@ -29,6 +33,8 @@ private:
     std::atomic<bool> stopping;
     std::atomic<bool> initialization_succeeded;
     std::thread worker;
+    std::mutex snapshot_request_mutex;
+    std::vector<std::function<void(GameMemento)>> snapshot_requests;
 
     void run();
 
@@ -48,4 +54,7 @@ public:
     void stop();
     void notify_command_arrival();
     bool was_initialized() const;
+
+    // The callback runs on GameThread after the next completed command/tick boundary.
+    void request_memento(std::function<void(GameMemento)> callback);
 };

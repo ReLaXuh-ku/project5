@@ -148,6 +148,9 @@
     <ClCompile Include="GameEventLog.cpp" />
     <ClCompile Include="GameFacade.cpp" />
     <ClCompile Include="GameMediator.cpp" />
+    <ClCompile Include="GameMementoCodec.cpp" />
+    <ClCompile Include="GameMementoTests.cpp" />
+    <ClCompile Include="GameSaver.cpp" />
     <ClCompile Include="GameThread.cpp" />
     <ClCompile Include="HealCommand.cpp" />
     <ClCompile Include="Healer.cpp" />
@@ -218,6 +221,9 @@
     <ClInclude Include="GameEventLog.h" />
     <ClInclude Include="GameFacade.h" />
     <ClInclude Include="GameMediator.h" />
+    <ClInclude Include="GameMementoCodec.h" />
+    <ClInclude Include="GameMementoTests.h" />
+    <ClInclude Include="GameSaver.h" />
     <ClInclude Include="GameMemento.h" />
     <ClInclude Include="GameThread.h" />
     <ClInclude Include="HealCommand.h" />

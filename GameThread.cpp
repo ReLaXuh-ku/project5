@@ -200,7 +200,9 @@ GameThread::GameThread(
     tick_condition(),
     stopping(false),
     initialization_succeeded(false),
-    worker()
+    worker(),
+    snapshot_request_mutex(),
+    snapshot_requests()
 {
 }
 
@@ -240,6 +242,17 @@ void GameThread::notify_command_arrival()
 bool GameThread::was_initialized() const
 {
     return initialization_succeeded.load();
+}
+
+void GameThread::request_memento(std::function<void(GameMemento)> callback)
+{
+    if (!callback)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(snapshot_request_mutex);
+        snapshot_requests.push_back(std::move(callback));
+    }
+    tick_condition.notify_all();
 }
 
 void GameThread::run()
@@ -315,9 +328,30 @@ void GameThread::run()
                 game, worker_snapshot, research_snapshot, movement_snapshot,
                 state_changed);
 
-            // Capture only after commands and this tick's processes have finished.
-            const GameMemento tick_memento = game.create_memento();
-            (void)tick_memento;
+            std::vector<std::function<void(GameMemento)>> requests_to_snapshot;
+            {
+                std::lock_guard<std::mutex> lock(snapshot_request_mutex);
+                requests_to_snapshot.swap(snapshot_requests);
+            }
+            if (!requests_to_snapshot.empty())
+            {
+                GameMemento memento = game.create_memento();
+                for (auto& callback : requests_to_snapshot)
+                {
+                    try
+                    {
+                        callback(memento);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        report_log_error("GameThread snapshot callback", error.what());
+                    }
+                    catch (...)
+                    {
+                        report_log_error("GameThread snapshot callback", "unexpected exception");
+                    }
+                }
+            }
         }
 
         if (status_requested ||

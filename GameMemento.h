@@ -187,6 +187,5 @@ struct GameMemento
     MapData map;
     std::vector<UnitData> units;
     std::vector<BuildingData> buildings;
-    std::vector<NeutralObjectData> neutral_objects;
     GameProgressData progress;
 };

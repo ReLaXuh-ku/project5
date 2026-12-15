@@ -220,7 +220,6 @@ GameMemento Game::create_memento() const
                     throw std::logic_error("Unsupported neutral object type in GameMemento");
                 cell_data.has_neutral_object = true;
                 cell_data.neutral_object = neutral;
-                result.neutral_objects.push_back(neutral);
             }
             result.map.cells.push_back(cell_data);
         }
