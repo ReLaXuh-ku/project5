@@ -14,6 +14,7 @@
 #include "Game.h"
 #include "HealCommand.h"
 #include "MoveUnitCommand.h"
+#include "LoadCommand.h"
 #include "ResearchCommand.h"
 #include "ResourceType.h"
 #include "PowerFountain.h"
@@ -162,6 +163,11 @@ CommandChain::CommandChain()
         if (args.size() != 4 || !parse_integer(args[1], id) ||
             !parse_integer(args[2], x) || !parse_integer(args[3], y)) return nullptr;
         return std::make_unique<MoveUnitCommand>(game, id, x, y);
+    });
+
+    add_handler("load", [](Game& game, const auto& args) -> std::unique_ptr<Command> {
+        if (args.size() != 2 || args[1].empty()) return nullptr;
+        return std::make_unique<LoadCommand>(game, args[1]);
     });
 
     add_handler("attack", [](Game& game, const auto& args) -> std::unique_ptr<Command> {

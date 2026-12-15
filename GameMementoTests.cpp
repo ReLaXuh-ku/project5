@@ -4,6 +4,11 @@
 #include "GameLoader.h"
 #include "GameSaver.h"
 #include "Game.h"
+#include "CommandThread.h"
+#include "GameThread.h"
+#include "GameFacade.h"
+#include "ThreadSafeQueue.h"
+#include "GameEventLog.h"
 #include "Worker.h"
 #include "Bruiser.h"
 #include "Samurai.h"
@@ -17,11 +22,18 @@
 #include "Hospital.h"
 
 #include <Windows.h>
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <condition_variable>
+#include <mutex>
+#include <streambuf>
+#include <sstream>
+#include <thread>
 #include <stdexcept>
 #include <string>
 
@@ -99,9 +111,13 @@ namespace
         place_unit(104, UnitType::healer, { 3, 2 });
         place_unit(105, UnitType::cannoneer, { 4, 2 });
         place_unit(106, UnitType::spy, { 0, 3 });
+        place_unit(107, UnitType::worker, { 3, 3 });
         m.units.front().worker.current_task = WorkerTaskType::gathering_wood;
         m.units.front().worker.task_target = { 4, 3 };
         m.units.front().worker.task_generation = 8;
+        m.units.back().worker.current_task = WorkerTaskType::building;
+        m.units.back().worker.task_target = { 2, 1 };
+        m.units.back().worker.task_generation = 5;
 
         const auto place_building = [&](BuildingData b)
         {
@@ -114,8 +130,8 @@ namespace
         player.base.storage = { 2000, 300, 150 }; player.base.capacity_per_level = 300;
         player.base.health_upgrade_bonus = 200; player.base.armor_upgrade_bonus = 5;
         player.base.max_buildings = 10; player.base.max_units = 10; player.base.buildings_per_level = 2; player.base.units_per_level = 3;
-        player.base.current_units = 7; player.base.current_buildings = 4;
-        player.base.registered_unit_ids = { 100, 101, 102, 103, 104, 105, 106 };
+        player.base.current_units = 8; player.base.current_buildings = 4;
+        player.base.registered_unit_ids = { 100, 101, 102, 103, 104, 105, 106, 107 };
         player.base.registered_building_ids = { 3, 4, 5, 6 }; player.base.warehouse_ids = { 5 };
         place_building(player);
 
@@ -189,6 +205,91 @@ namespace
         test();
         std::cout << "[PASS] " << name << '\n';
     }
+
+    class SignalBuffer : public std::streambuf
+    {
+    private:
+        mutable std::mutex mutex;
+        std::condition_variable changed;
+        std::string contents;
+
+        void append(const char* text, std::size_t size)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                contents.append(text, size);
+            }
+            changed.notify_all();
+        }
+
+    protected:
+        std::streamsize xsputn(const char* text, std::streamsize size) override
+        {
+            if (size > 0) append(text, static_cast<std::size_t>(size));
+            return size;
+        }
+
+        int_type overflow(int_type character) override
+        {
+            if (traits_type::eq_int_type(character, traits_type::eof()))
+                return traits_type::not_eof(character);
+            const char value = traits_type::to_char_type(character);
+            append(&value, 1);
+            return character;
+        }
+
+    public:
+        bool wait_for_occurrences(const std::string& value, std::size_t count,
+            std::chrono::milliseconds timeout)
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            return changed.wait_for(lock, timeout, [&]
+            {
+                std::size_t found = 0;
+                std::size_t offset = 0;
+                while ((offset = contents.find(value, offset)) != std::string::npos)
+                {
+                    ++found;
+                    offset += value.size();
+                }
+                return found >= count;
+            });
+        }
+
+        std::string snapshot() const
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            return contents;
+        }
+
+        std::size_t occurrences(const std::string& value) const
+        {
+            const std::string copy = snapshot();
+            std::size_t count = 0;
+            std::size_t offset = 0;
+            while ((offset = copy.find(value, offset)) != std::string::npos)
+            {
+                ++count;
+                offset += value.size();
+            }
+            return count;
+        }
+    };
+
+    class StreamRedirect
+    {
+    private:
+        std::ostream& output;
+        std::streambuf* previous;
+
+    public:
+        StreamRedirect(std::ostream& output, std::streambuf* replacement)
+            : output(output), previous(output.rdbuf(replacement))
+        {
+        }
+
+        ~StreamRedirect() { output.rdbuf(previous); }
+    };
 }
 
 int run_game_memento_tests()
@@ -393,6 +494,155 @@ int run_game_memento_tests()
             movement.requested_target = { 3, 1 }; movement.reachable_target = { 3, 1 };
             movement.route.push_back({ 3, 1 });
             expect_throw([&] { game.restore_memento(invalid); }, "Blocked active movement was accepted"); verify_unchanged();
+        });
+        run_case("load command uses FIFO GameThread execution and preserves observers", [] {
+            const auto path = std::filesystem::temp_directory_path() /
+                (L"project5 integration save " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code e; std::filesystem::remove(path, e); } } cleanup{ path };
+            const GameMemento source = make_restore_fixture();
+            GameSaver{}.save(path, source);
+
+            Game game(2, 2);
+            game.restore_memento(source);
+            auto event_log = std::make_shared<GameEventLog>();
+            SignalBuffer output_capture;
+            SignalBuffer log_capture;
+            {
+                StreamRedirect output_redirect(std::cout, &output_capture);
+                StreamRedirect log_redirect(std::clog, &log_capture);
+                ThreadSafeQueue<std::string> input_queue;
+                ThreadSafeQueue<CommandRequest> command_queue;
+                std::mutex output_mutex;
+                GameFacade facade(game, event_log);
+                GameThread game_thread(game, facade, event_log, command_queue,
+                    output_mutex, std::chrono::milliseconds(500));
+                CommandThread command_thread(input_queue, command_queue, facade,
+                    [&game_thread] { game_thread.notify_command_arrival(); });
+                game_thread.start();
+                command_thread.start();
+                const std::string quoted_path = "\"" + path.string() + "\"";
+                require(input_queue.push("load " + quoted_path), "Could not queue first load command");
+                require(input_queue.push("load " + quoted_path), "Could not queue repeated load command");
+                require(input_queue.push("train 3 samurai 4 3"), "Could not queue command after load");
+                const bool rendered = output_capture.wait_for_occurrences(
+                    "Successful commands in history: 1", 1, std::chrono::seconds(5));
+                if (!rendered)
+                {
+                    command_thread.stop();
+                    game_thread.stop();
+                    throw std::runtime_error("GameThread did not finish load command batch");
+                }
+                command_thread.stop();
+                game_thread.stop();
+            }
+
+            require(output_capture.occurrences("Field 5x5") == 1,
+                "A load command batch caused more than one display refresh");
+            require(log_capture.occurrences("[load] Game state loaded") == 2,
+                "Repeated loads did not produce exactly one load log each");
+            const auto entries = event_log->get_entries();
+            require(entries.size() == 1 && entries.front().find("created Samurai #200") != std::string::npos,
+                "EventRelay or GameEventLog subscription was duplicated or lost");
+            require(game.get_unit(100)->get_position().X == 0 &&
+                game.get_unit(100)->get_position().Y == 0 && game.get_unit(200) != nullptr,
+                "Pre-load process snapshot ran against the replaced model or FIFO command was lost");
+        });
+        run_case("restored processes resume on the next GameThread tick", [] {
+            const auto path = std::filesystem::temp_directory_path() /
+                (L"project5 process resume " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code e; std::filesystem::remove(path, e); } } cleanup{ path };
+            const GameMemento source = make_restore_fixture();
+            GameSaver{}.save(path, source);
+            Game game(2, 2);
+            game.restore_memento(source);
+            auto event_log = std::make_shared<GameEventLog>();
+            SignalBuffer output_capture;
+            SignalBuffer log_capture;
+            {
+                StreamRedirect output_redirect(std::cout, &output_capture);
+                StreamRedirect log_redirect(std::clog, &log_capture);
+                ThreadSafeQueue<std::string> input_queue;
+                ThreadSafeQueue<CommandRequest> command_queue;
+                std::mutex output_mutex;
+                GameFacade facade(game, event_log);
+                GameThread game_thread(game, facade, event_log, command_queue,
+                    output_mutex, std::chrono::milliseconds(60));
+                CommandThread command_thread(input_queue, command_queue, facade,
+                    [&game_thread] { game_thread.notify_command_arrival(); });
+                game_thread.start();
+                command_thread.start();
+                require(input_queue.push("load \"" + path.string() + "\""), "Could not queue process-resume load");
+                if (!output_capture.wait_for_occurrences("Field 5x5", 1, std::chrono::seconds(5)))
+                {
+                    command_thread.stop(); game_thread.stop();
+                    throw std::runtime_error("Load command did not complete before process-resume check");
+                }
+                require(input_queue.push("status"), "Could not queue process-resume synchronization command");
+                if (!output_capture.wait_for_occurrences("Field 5x5", 2, std::chrono::seconds(5)))
+                {
+                    command_thread.stop(); game_thread.stop();
+                    throw std::runtime_error("Restored processes did not reach the next tick");
+                }
+                command_thread.stop();
+                game_thread.stop();
+            }
+            const GameMemento resumed = game.create_memento();
+            const auto worker = std::find_if(resumed.units.begin(), resumed.units.end(),
+                [](const UnitData& unit) { return unit.object_id == 100; });
+            const auto builder = std::find_if(resumed.units.begin(), resumed.units.end(),
+                [](const UnitData& unit) { return unit.object_id == 107; });
+            const auto lab = std::find_if(resumed.buildings.begin(), resumed.buildings.end(),
+                [](const BuildingData& building) { return building.object_id == 3; });
+            const auto construction = std::find_if(resumed.buildings.begin(), resumed.buildings.end(),
+                [](const BuildingData& building) { return building.object_id == 4; });
+            require(worker != resumed.units.end() && worker->worker.carried_resources.wood_amount > 25,
+                "Gathering did not continue after load");
+            require(builder != resumed.units.end() && builder->worker.current_task == WorkerTaskType::building,
+                "Worker construction task was not restored");
+            require(lab != resumed.buildings.end() && lab->laboratory.research_progress > 12,
+                "Research did not continue after load");
+            require(construction != resumed.buildings.end() && construction->construction_progress > 3,
+                "Building construction did not continue after load");
+            require(worker->position.x > 0 &&
+                !resumed.progress.movement_tasks.empty(),
+                "Movement did not continue after load");
+        });
+        run_case("load rejects missing and unknown-version files without changing the model", [] {
+            const auto missing_path = std::filesystem::temp_directory_path() /
+                (L"project5 missing load " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            const auto invalid_path = std::filesystem::temp_directory_path() /
+                (L"project5 invalid-version " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            const auto corrupt_path = std::filesystem::temp_directory_path() /
+                (L"project5 corrupt load " + std::to_wstring(GetCurrentProcessId()) + L".gsv");
+            struct Cleanup { std::filesystem::path first, second, third; ~Cleanup() { std::error_code e; std::filesystem::remove(first, e); std::filesystem::remove(second, e); std::filesystem::remove(third, e); } } cleanup{ missing_path, invalid_path, corrupt_path };
+            auto bytes = GameMementoCodec::encode_file(make_restore_fixture());
+            bytes[12] = 99;
+            write_bytes(invalid_path, bytes);
+            bytes = GameMementoCodec::encode_file(make_restore_fixture());
+            bytes.back() ^= 1;
+            write_bytes(corrupt_path, bytes);
+
+            Game game(2, 2);
+            game.restore_memento(make_restore_fixture());
+            const auto before = GameMementoCodec::encode_payload(game.create_memento());
+            auto event_log = std::make_shared<GameEventLog>();
+            GameFacade facade(game, event_log);
+            SignalBuffer log_capture;
+            StreamRedirect log_redirect(std::clog, &log_capture);
+            for (const std::string& path : { missing_path.string(), invalid_path.string(), corrupt_path.string() })
+            {
+                CommandRequest request = facade.prepare_command("load \"" + path + "\"");
+                require(request.type == CommandRequestType::game_command,
+                    "Load parser rejected a valid quoted filename");
+                bool changed = false, replaced = false;
+                std::ostringstream output;
+                require(facade.execute_command(std::move(request), output,
+                    &changed, nullptr, &replaced), "Load error stopped the facade");
+                require(!changed && !replaced && output.str().find("Load failed:") != std::string::npos,
+                    "Load error was not reported clearly");
+                require(GameMementoCodec::encode_payload(game.create_memento()) == before,
+                    "Failed file load changed the existing game");
+            }
         });
         return 0;
     }

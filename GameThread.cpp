@@ -1,6 +1,7 @@
 #include "GameThread.h"
 
 #include "Game.h"
+#include "Base.h"
 #include "GameEventLog.h"
 #include "GameFacade.h"
 #include "Laboratory.h"
@@ -268,8 +269,17 @@ void GameThread::run()
         return;
     }
 
-    const int player_base_id = game.create_base(COORD{ 1, 1 }, true);
-    const int enemy_base_id = game.create_base(COORD{ 18, 18 }, false);
+    std::shared_ptr<Base> existing_player_base = game.get_base(true);
+    std::shared_ptr<Base> existing_enemy_base = game.get_base(false);
+    int player_base_id = existing_player_base == nullptr
+        ? 0 : existing_player_base->get_object_id();
+    int enemy_base_id = existing_enemy_base == nullptr
+        ? 0 : existing_enemy_base->get_object_id();
+    if (player_base_id == 0 && enemy_base_id == 0)
+    {
+        player_base_id = game.create_base(COORD{ 1, 1 }, true);
+        enemy_base_id = game.create_base(COORD{ 18, 18 }, false);
+    }
     if (player_base_id <= 0 || enemy_base_id <= 0)
     {
         std::lock_guard<std::mutex> output_lock(output_mutex);
@@ -308,13 +318,14 @@ void GameThread::run()
         bool continue_running = true;
         bool state_changed = false;
         bool status_requested = false;
+        bool state_replaced = false;
         std::vector<std::string> notifications;
         for (CommandRequest& request : requests)
         {
             std::lock_guard<std::mutex> output_lock(output_mutex);
             if (!facade.execute_command(
                 std::move(request), std::cout, &state_changed,
-                &status_requested))
+                &status_requested, &state_replaced))
             {
                 stopping.store(true);
                 continue_running = false;
@@ -324,9 +335,12 @@ void GameThread::run()
 
         if (continue_running && !stopping.load())
         {
-            notifications = process_timer_tick(
-                game, worker_snapshot, research_snapshot, movement_snapshot,
-                state_changed);
+            if (!state_replaced)
+            {
+                notifications = process_timer_tick(
+                    game, worker_snapshot, research_snapshot, movement_snapshot,
+                    state_changed);
+            }
 
             std::vector<std::function<void(GameMemento)>> requests_to_snapshot;
             {

@@ -159,6 +159,7 @@
     <ClCompile Include="Hospital.cpp" />
     <ClCompile Include="InputThread.cpp" />
     <ClCompile Include="Laboratory.cpp" />
+    <ClCompile Include="LoadCommand.cpp" />
     <ClCompile Include="LogFormatters.cpp" />
     <ClCompile Include="Loggers.cpp" />
     <ClCompile Include="LoggingProxy.cpp" />
@@ -242,6 +243,7 @@
     <ClInclude Include="InteractionStrategy.h" />
     <ClInclude Include="IResourceContainer.h" />
     <ClInclude Include="Laboratory.h" />
+    <ClInclude Include="LoadCommand.h" />
     <ClInclude Include="LogErrorReporter.h" />
     <ClInclude Include="LogEvent.h" />
     <ClInclude Include="LogFormatters.h" />

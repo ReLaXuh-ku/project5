@@ -1,6 +1,7 @@
 #include "GameFacade.h"
 
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -21,6 +22,7 @@
 #include "LogEvent.h"
 #include "Loggers.h"
 #include "LogFormatters.h"
+#include "LoadCommand.h"
 
 namespace
 {
@@ -79,13 +81,34 @@ namespace
 
     std::vector<std::string> tokenize(const std::string& line)
     {
-        std::istringstream input(line);
         std::vector<std::string> tokens;
         std::string token;
-        while (input >> token)
+        bool quoted = false;
+        bool token_started = false;
+        for (char character : line)
         {
-            tokens.push_back(token);
+            if (character == '"')
+            {
+                quoted = !quoted;
+                token_started = true;
+            }
+            else if (!quoted && std::isspace(static_cast<unsigned char>(character)))
+            {
+                if (token_started)
+                {
+                    tokens.push_back(std::move(token));
+                    token.clear();
+                    token_started = false;
+                }
+            }
+            else
+            {
+                token += character;
+                token_started = true;
+            }
         }
+        if (quoted) throw std::invalid_argument("Unterminated quoted argument");
+        if (token_started) tokens.push_back(std::move(token));
         return tokens;
     }
 }
@@ -108,6 +131,7 @@ void GameFacade::print_help(std::ostream& output) const
 {
     output << "Commands:\n"
         << "  help | status | log | quit\n"
+        << "  load <filename>\n"
         << "  log-format <text|json|csv> | log-sink <console|file|null>\n"
         << "  move <unit_id> <x> <y>\n"
         << "  attack <attacker_id> <target_id>\n"
@@ -322,7 +346,16 @@ CommandRequest GameFacade::prepare_command(const std::string& line) const
 {
     CommandRequest request;
     request.input_line = line;
-    const std::vector<std::string> arguments = tokenize(line);
+    std::vector<std::string> arguments;
+    try
+    {
+        arguments = tokenize(line);
+    }
+    catch (const std::exception& error)
+    {
+        request.error_message = std::string("Could not parse command: ") + error.what();
+        return request;
+    }
     if (arguments.empty())
     {
         request.type = CommandRequestType::ignored;
@@ -390,6 +423,10 @@ CommandRequest GameFacade::prepare_command(const std::string& line) const
         {
             request.error_message = "Usage: gather <worker_id> <wood|stone> <x> <y>";
         }
+        else if (arguments[0] == "load")
+        {
+            request.error_message = "Usage: load <filename>";
+        }
         else
         {
             request.error_message = "Unknown command or invalid arguments. Type 'help'.";
@@ -404,7 +441,8 @@ bool GameFacade::execute_command(
     CommandRequest request,
     std::ostream& output,
     bool* state_changed,
-    bool* status_requested)
+    bool* status_requested,
+    bool* state_replaced)
 {
     if (request.type == CommandRequestType::quit)
     {
@@ -504,10 +542,24 @@ bool GameFacade::execute_command(
     const std::vector<int> previous_units = game.get_unit_ids();
     const std::vector<int> previous_buildings = game.get_building_ids();
     std::unique_ptr<Command> command = std::move(request.command);
-    if (!command || !command->execute())
+    if (!command)
     {
         output << "Action rejected by game rules.\n";
         return true;
+    }
+    if (!command->execute())
+    {
+        if (const auto load_command = dynamic_cast<const LoadCommand*>(command.get()))
+            output << "Load failed: " << load_command->get_error_message() << '\n';
+        else
+            output << "Action rejected by game rules.\n";
+        return true;
+    }
+    const bool replaced = command->replaces_game_state();
+    if (replaced)
+    {
+        command_history.clear();
+        if (state_replaced != nullptr) *state_replaced = true;
     }
     if (state_changed != nullptr)
     {
@@ -522,18 +574,22 @@ bool GameFacade::execute_command(
     const std::vector<int> current_buildings = game.get_building_ids();
     std::vector<int> created_ids;
 
-    std::set_difference(
-        current_units.begin(), current_units.end(),
-        previous_units.begin(), previous_units.end(),
-        std::back_inserter(created_ids)
-    );
-    std::set_difference(
-        current_buildings.begin(), current_buildings.end(),
-        previous_buildings.begin(), previous_buildings.end(),
-        std::back_inserter(created_ids)
-    );
+    if (!replaced)
+    {
+        std::set_difference(
+            current_units.begin(), current_units.end(),
+            previous_units.begin(), previous_units.end(),
+            std::back_inserter(created_ids)
+        );
+        std::set_difference(
+            current_buildings.begin(), current_buildings.end(),
+            previous_buildings.begin(), previous_buildings.end(),
+            std::back_inserter(created_ids)
+        );
+    }
 
-    command_history.add_command(std::move(command));
+    if (command->should_record_history())
+        command_history.add_command(std::move(command));
     output << "Action completed.";
     if (!created_ids.empty())
     {

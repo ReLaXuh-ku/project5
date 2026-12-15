@@ -5,7 +5,7 @@
 #include <utility>
 
 enum class LogLevel { info, error };
-enum class LogSource { user, unit, building, combat, environment, system };
+enum class LogSource { user, unit, building, combat, environment, system, load };
 
 struct LogEvent
 {

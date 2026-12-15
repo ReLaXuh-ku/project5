@@ -33,6 +33,7 @@ class Game
 {
 private:
     friend class GameThread;
+    friend class LoadCommand;
     friend int run_game_memento_tests();
     class EventRelay;
 
